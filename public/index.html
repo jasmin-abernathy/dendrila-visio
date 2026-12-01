@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
-<link rel="stylesheet" href="style.css?v=0.1.0-a4">
-<script src="app.js?v=0.1.0-a4" defer></script>
+<link rel="stylesheet" href="style.css?v=0.1.0-a5">
+<script src="app.js?v=0.1.0-a5" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -38,9 +38,11 @@
   </div>
   <p id="screenHint" class="muted" hidden>Le partage d’écran n’est pas disponible dans ce navigateur.</p>
   <p id="mediaError" class="mediaError" role="alert" hidden></p>
-  <section class="micCheck" aria-label="Retour micro">
-    <div><label for="micLevel">Niveau de votre micro</label><meter id="micLevel" min="0" max="100" low="5" high="75" optimum="40" value="0">0</meter><p id="meterStatus" class="muted">Micro coupé</p></div>
-    <div><button id="resumeMeter" type="button" hidden>Activer le test micro</button><button id="listen" type="button" aria-pressed="false" disabled>Écouter mon micro (casque)</button><p class="muted">Utilisez un casque ou des écouteurs pour éviter l’écho. Retour son désactivé par défaut.</p></div>
+  <section class="micCheck" aria-label="Niveau du micro">
+    <label for="micLevel">Niveau du son capté</label>
+    <meter id="micLevel" min="0" max="100" low="20" high="90" optimum="60" value="0">0</meter>
+    <p id="meterStatus" class="muted">Micro coupé</p>
+    <button id="resumeMeter" type="button" hidden>Activer le test micro</button>
   </section>
   <section class="chat"><h2>Messages</h2><p class="muted">Les messages sont transmis aux participants connectés, sans historique serveur.</p><div id="messages" role="log" aria-live="polite"></div><form id="chatForm"><label for="message" class="sr">Message</label><input id="message" maxlength="1000" placeholder="Écrire un message…" autocomplete="off"><button type="submit" id="send" disabled>Envoyer</button></form></section>
 </section>

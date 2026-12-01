@@ -7,7 +7,7 @@ Prototype 0.1.0-alpha.1 de visioconférence privée sur hébergement mutualisé.
 - Salons privés de 4 personnes, invitation aléatoire de 256 bits placée dans le fragment URL (non envoyé par HTTP).
 - Création réservée à un code organisateur configuré hors du webroot ; invités sans compte ; sessions individuelles et contrôle d'accès à chaque signal.
 - Connexions audio/vidéo en maillage, entrée micro/caméra coupés, activation indépendante, partage d'écran si le navigateur le permet.
-- Retour caméra local silencieux, lecture manuelle si le navigateur bloque l’autoplay, indicateur local de niveau du micro et écoute volontaire à volume réduit (casque recommandé, désactivée par défaut). Le partage d’écran dépend du navigateur.
+- Retour caméra local silencieux, lecture manuelle si le navigateur bloque l’autoplay, indicateur local du niveau réellement capté par le micro (sans restitution audio locale). Le partage d’écran dépend du navigateur.
 - Chat par RTCDataChannel, sans historique serveur. Aucun enregistrement automatique.
 - Signalisation par POST JSON sur la route applicative `/api` (Apache mod_rewrite), polling séquentiel, candidates ICE, expiration des salons après 4 h, purge opportuniste des sessions inactives après 120 s et signaux après 180 s. Fermeture par l'organisateur.
 - STUN/TURN configurable, aucun service tiers par défaut. Sans STUN, les connexions sur des réseaux distincts sont souvent impossibles ; même avec STUN un TURN est parfois nécessaire.

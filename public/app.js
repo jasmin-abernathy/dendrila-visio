@@ -5,7 +5,7 @@ let current=null, peers=new Map(), ack=0, polling=false, stopped=true, timer=0, 
 let audio=null, camera=null, screen=null;
 const localVideo=$('localVideo');
 localVideo.muted=true;localVideo.defaultMuted=true;localVideo.playsInline=true;
-let previewTrack=null, audioContext=null, micSource=null, analyser=null, monitorGain=null, meterTimer=0, monitoring=false;
+let previewTrack=null, audioContext=null, micSource=null, analyser=null, meterTimer=0;
 function mediaError(message){$('mediaError').textContent=message||'';$('mediaError').hidden=!message;}
 function screenAvailable(){return typeof navigator.mediaDevices?.getDisplayMedia==='function';}
 function screenControl(){
@@ -42,20 +42,14 @@ function playPeer(p){
   try{attempt=p.tile.video.play();}catch{refreshPlayback();return Promise.resolve();}
   return Promise.resolve(attempt).catch(()=>{}).finally(refreshPlayback);
 }
-function audioControl(){
-  $('listen').disabled=!audio||!monitorGain;
-  $('listen').setAttribute('aria-pressed',String(monitoring));
-  $('listen').textContent=monitoring?'Couper mon retour son':'Écouter mon micro (casque)';
-}
 function stopMicMeter(){
-  clearInterval(meterTimer);meterTimer=0;monitoring=false;
-  if(monitorGain){monitorGain.gain.value=0;monitorGain.disconnect();}
+  clearInterval(meterTimer);meterTimer=0;
   if(micSource)micSource.disconnect();
   if(analyser)analyser.disconnect();
-  micSource=analyser=monitorGain=null;
+  micSource=analyser=null;
   $('micLevel').value=0;
   $('meterStatus').textContent='Micro coupé';
-  audioControl();
+  $('resumeMeter').hidden=true;
 }
 function prepareAudioContext(){
   try{
@@ -74,8 +68,9 @@ function startMicMeter(){
   try{
     micSource=ctx.createMediaStreamSource(new MediaStream([audio]));
     analyser=ctx.createAnalyser();analyser.fftSize=1024;
-    monitorGain=ctx.createGain();monitorGain.gain.value=0;
-    micSource.connect(analyser);analyser.connect(monitorGain);monitorGain.connect(ctx.destination);
+    // Analyse only. An AnalyserNode does not need an output connection.
+    // Never connect the local microphone graph to the loudspeaker.
+    micSource.connect(analyser);
     const samples=new Float32Array(analyser.fftSize);
     const measure=()=>{
       if(ctx.state!=='running'){$('micLevel').value=0;$('meterStatus').textContent='Mesure en pause — touchez Activer le test micro.';$('resumeMeter').hidden=false;return;}
@@ -83,27 +78,16 @@ function startMicMeter(){
       analyser.getFloatTimeDomainData(samples);
       let sum=0;for(const n of samples)sum+=n*n;
       const rms=Math.sqrt(sum/samples.length);
-      const level=Math.min(100,Math.round(rms*260));
+      const db=20*Math.log10(Math.max(rms,0.001));
+      const level=Math.max(0,Math.min(100,Math.round((db+60)*100/60)));
       $('micLevel').value=level;
-      const label=level>75?'Signal fort':level>5?'Signal détecté':'Parlez pour tester votre micro';
+      const label=level>90?'Signal très fort':level>20?'Signal détecté':'Parlez pour tester votre micro';
       if($('meterStatus').textContent!==label)$('meterStatus').textContent=label;
     };
     meterTimer=setInterval(measure,125);measure();
   }catch{stopMicMeter();$('meterStatus').textContent='Mesure du niveau indisponible.';}
-  audioControl();
 }
-$('resumeMeter').onclick=()=>{if(audio){prepareAudioContext();if(!monitorGain)startMicMeter();}};
-$('listen').onclick=async()=>{
-  if(!audio||!monitorGain||!audioContext)return;
-  mediaError('');
-  if(monitoring){monitorGain.gain.value=0;monitoring=false;audioControl();return;}
-  const gain=monitorGain,ctx=audioContext;
-  try{
-    if(ctx.state!=='running')await ctx.resume();
-    if(monitorGain!==gain||!audio||ctx.state!=='running')return;
-    gain.gain.value=0.25;monitoring=true;audioControl();
-  }catch{mediaError('Retour son indisponible. Vérifiez les réglages audio de votre navigateur.');}
-};
+$('resumeMeter').onclick=()=>{if(audio){prepareAudioContext();if(!analyser)startMicMeter();}};
 function error(message){$('error').textContent=message||'';$('error').hidden=!message;}
 function status(message){$('connection').textContent=message;}
 function invitation(){return new URLSearchParams(location.hash.slice(1)).get('join')||'';}
@@ -237,8 +221,7 @@ function syncLocal(){
     localVideo.muted=true;
     if(next)playPreview();else updatePreviewControl();
   }
-  if(!audio){stopMicMeter();$('resumeMeter').hidden=true;}
-  audioControl();
+  if(!audio)stopMicMeter();
   $('mic').setAttribute('aria-pressed',String(!!audio));$('mic').textContent=audio?'Micro activé':'Micro désactivé';
   $('cam').setAttribute('aria-pressed',String(!!camera));$('cam').textContent=camera?'Caméra activée':'Caméra désactivée';
   $('screen').setAttribute('aria-pressed',String(!!screen));$('screen').textContent=screen?'Arrêter le partage':'Partager l’écran';

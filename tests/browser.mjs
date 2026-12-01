@@ -49,7 +49,7 @@ try{
   // Simulate a browser rejecting the initial local video playback attempt.
   await host.evaluate(()=>{
     const v=document.getElementById('localVideo'), native=v.play.bind(v);
-    window.testPreviewBlocked=true;
+    window.testPreviewBlocked=true;v.autoplay=false;
     v.play=()=>window.testPreviewBlocked?Promise.reject(new DOMException('Autoplay blocked','NotAllowedError')):native();
   });
   await host.locator('#cam').click();
@@ -57,15 +57,21 @@ try{
   await host.evaluate(()=>{window.testPreviewBlocked=false;});
   await host.locator('#playLocal').click();
   await host.waitForFunction(()=>{const v=document.getElementById('localVideo');return v.videoWidth>0&&!v.paused;},{},{timeout:20000});
+  // No local microphone graph may be connected to an audio output.
+  await host.evaluate(()=>{
+    window.localOutputConnections=0;
+    const native=AudioNode.prototype.connect;
+    AudioNode.prototype.connect=function(destination,...args){
+      if(destination instanceof AudioDestinationNode)window.localOutputConnections++;
+      return native.call(this,destination,...args);
+    };
+  });
   await host.locator('#mic').click();
-  await host.locator('#listen').waitFor({state:'visible'});
-  await host.waitForFunction(()=>!document.getElementById('listen').disabled,{},{timeout:10000});
-  assert.equal(await host.locator('#listen').getAttribute('aria-pressed'),'false');
+  await host.waitForFunction(()=>Number(document.getElementById('micLevel').value)>0,{},{timeout:20000});
+  assert.equal(await host.locator('#listen').count(),0);
   assert.equal(await host.locator('#localVideo').evaluate(v=>v.srcObject.getAudioTracks().length),0);
-  await host.locator('#listen').click();
-  await host.waitForFunction(()=>document.getElementById('listen').getAttribute('aria-pressed')==='true',{},{timeout:10000});
-  await host.locator('#listen').click();
-  assert.equal(await host.locator('#listen').getAttribute('aria-pressed'),'false');
+  assert.equal(await host.evaluate(()=>window.localOutputConnections),0);
+  assert.equal(await host.locator('#localVideo').evaluate(v=>v.muted&&!v.paused),true);
   // A refused screen capture must leave other media on and show a useful message.
   if(await host.locator('#screen').isEnabled()){
     await host.evaluate(()=>{navigator.mediaDevices.getDisplayMedia=()=>Promise.reject(new DOMException('Permission denied by user','NotAllowedError'));});
@@ -82,11 +88,11 @@ try{
   await host.getByText('Réponse locale',{exact:false}).waitFor({timeout:30000});
   await dimensions(host,'meeting');
   await host.locator('#cam').click();assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
-  await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#listen').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#listen').isDisabled(),true);assert.equal(await host.locator('#micLevel').evaluate(el=>el.value),0);
+  await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#micLevel').evaluate(el=>el.value),0);
   host.on('dialog',d=>d.accept());await host.locator('#close').click();
   await visible(host,'#lobby');await visible(guest,'#lobby');
   assert.deepEqual(errors,[]);
-  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, room closure, viewport overflow checks OK');
+  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{
   await browser?.close();
   if(server.exitCode===null){const exited=new Promise(r=>server.once('exit',r));try{process.kill(-server.pid,'SIGTERM');}catch{}await exited;}
