@@ -17,6 +17,8 @@ const code=execFileSync('php',['-r','echo var_export(json_decode($argv[1],true),
 const config=join(dir,'config.php');writeFileSync(config,'<?php return '+code+';');
 const server=spawn('php',['-S','127.0.0.1:'+port,'-t',resolve('public')],{env:{...process.env,DENDRILA_VISIO_CONFIG:config,PHP_CLI_SERVER_WORKERS:'4'},detached:true,stdio:['ignore','ignore','pipe']});
 let serverLog='';server.stderr.on('data',d=>{serverLog=(serverLog+d.toString()).slice(-30000);});
+// No web fonts are loaded by this app; prevent an unrelated Chromium font-ready stall during captures.
+process.env.PW_TEST_SCREENSHOT_NO_FONTS_READY='1';
 let browser;
 try{
   let ready=false;
