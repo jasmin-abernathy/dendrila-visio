@@ -14,9 +14,9 @@ function stored(){try{return JSON.parse(sessionStorage.getItem('dendrila-session
 async function api(action,fields={},token=current?.token,keepalive=false){
   const headers={'Content-Type':'application/json'};
   if(token)headers.Authorization='Bearer '+token;
-  let response;
-  try{response=await fetch('api.php',{method:'POST',headers,body:JSON.stringify({action,...fields}),cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',keepalive,signal:keepalive?undefined:AbortSignal.timeout(12000)});}
-  catch{throw new Error('Connexion au serveur impossible.');}
+  let response;const controller=keepalive?null:new AbortController();const timeout=controller?setTimeout(()=>controller.abort(),12000):0;
+  try{response=await fetch('api.php',{method:'POST',headers,body:JSON.stringify({action,...fields}),cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',keepalive,signal:controller?.signal});}
+  catch{throw new Error('Connexion au serveur impossible.');}finally{clearTimeout(timeout);}
   const data=await response.json().catch(()=>({error:'Réponse du serveur invalide.'}));
   if(!response.ok){const e=new Error(data.error||'Erreur du serveur.');e.status=response.status;throw e;}return data;
 }
@@ -61,7 +61,8 @@ async function attachTracks(p){
 function transmit(p,kind,payload){
   if(!current||p.closed)return Promise.resolve();
   // Preserve order of outbound messages, including candidates generated during setLocalDescription.
-  p.out=p.out.catch(()=>{}).then(()=>api('signal',{to:p.id,kind,payload})).catch(e=>{if(!p.closed){p.tile.state.textContent=e.message;}});
+  const token=current.token;
+  p.out=p.out.catch(()=>{}).then(()=>p.closed?undefined:api('signal',{to:p.id,kind,payload},token)).catch(e=>{if(!p.closed){p.tile.state.textContent=e.message;}});
   return p.out;
 }
 function addChat(name,message){
@@ -109,22 +110,24 @@ async function handleSignal(p,s){
   }
 }
 async function poll(){
-  if(stopped||polling||!current)return;polling=true;
+  if(stopped||polling||!current)return;polling=true;const session=current;
   try{
-    const data=await api('poll',{ack});if(stopped)return;
+    const data=await api('poll',{ack},session.token);if(stopped||current!==session)return;
     const ids=new Set(data.peers.filter(p=>p.id!==current.peer).map(p=>p.id));
     for(const id of peers.keys())if(!ids.has(id))removePeer(id);
     for(const info of data.peers)if(info.id!==current.peer&&!peers.has(info.id))createPeer(info);
     for(const s of data.signals){
       const p=peers.get(s.src);
       if(p){p.queue=p.queue.then(()=>handleSignal(p,s)).catch(()=>{p.tile.state.textContent='Erreur de négociation. Quittez puis rejoignez si nécessaire.';});await p.queue;}
+      if(current!==session||stopped)return;
       ack=Math.max(ack,s.id);
     }
     failures=0;status(data.peers.length+' / 4 participants · '+(peers.size?'Salon ouvert':'En attente d’un invité'));
   }catch(e){
+    if(current!==session||stopped)return;
     if(e.status===401){error(e.message);reset(true);return;}
     failures++;status('Serveur temporairement inaccessible — nouvelle tentative…');
-  }finally{polling=false;if(!stopped)timer=setTimeout(poll,Math.min(8000,1000*Math.max(1,failures)));}
+  }finally{polling=false;if(!stopped&&current)timer=setTimeout(poll,Math.min(8000,1000*Math.max(1,failures)));}
 }
 function syncLocal(){
   for(const t of localStream.getTracks())localStream.removeTrack(t);

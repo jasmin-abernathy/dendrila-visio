@@ -1,0 +1,64 @@
+import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
+import {mkdtempSync,writeFileSync,rmSync,mkdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {spawn,execFileSync} from 'node:child_process';
+import net from 'node:net';
+const dir=mkdtempSync(join(tmpdir(),'dendrila-browser-'));
+const sock=net.createServer();
+await new Promise(r=>sock.listen(0,'127.0.0.1',r));
+const port=sock.address().port;
+await new Promise(r=>sock.close(r));
+const origin='http://127.0.0.1:'+port, password='local-browser-test-only';
+const hash=execFileSync('php',['-r','echo password_hash($argv[1],PASSWORD_DEFAULT);',password],{encoding:'utf8'});
+const cfg={origin,password_hash:hash,rate_secret:'local-test-only',database:join(dir,'visio.sqlite'),ice_servers:[]};
+const code=execFileSync('php',['-r','echo var_export(json_decode($argv[1],true),true);',JSON.stringify(cfg)],{encoding:'utf8'});
+const config=join(dir,'config.php');writeFileSync(config,'<?php return '+code+';');
+const server=spawn('php',['-S','127.0.0.1:'+port,'-t',resolve('public')],{env:{...process.env,DENDRILA_VISIO_CONFIG:config},stdio:'ignore'});
+let browser;
+try{
+  let ready=false;
+  for(let i=0;i<80;i++){try{ready=(await fetch(origin)).ok;if(ready)break;}catch{}await new Promise(r=>setTimeout(r,100));}
+  assert(ready,'PHP failed to start');
+  browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']});
+  const contexts=await Promise.all([browser.newContext({permissions:['camera','microphone']}),browser.newContext({permissions:['camera','microphone']})]);
+  const [host,guest]=await Promise.all(contexts.map(c=>c.newPage()));
+  const errors=[];for(const p of [host,guest])p.on('pageerror',e=>errors.push(String(e)));
+  const visible=(page,id)=>page.locator(id).waitFor({state:'visible',timeout:30000});
+  async function dimensions(page,phase){
+    for(const width of [320,375,390,430,768,1280]){
+      await page.setViewportSize({width,height:900});
+      const result=await page.evaluate(()=>({w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));
+      assert(result.scroll<=result.w+1,phase+' overflows at '+width+': '+JSON.stringify(result));
+      if(width===390||width===1280){
+        mkdirSync('test-results',{recursive:true});await page.screenshot({path:'test-results/'+phase+'-'+width+'.png',fullPage:true});
+      }
+    }
+  }
+  await host.goto(origin);await dimensions(host,'lobby');
+  await host.locator('#name').fill('Organisateur');await host.locator('#password').fill(password);await host.locator('#enter').click();
+  await visible(host,'#meeting');assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
+  const invite=host.url();assert.match(invite,/#join=[a-f0-9]{64}$/);
+  await guest.goto(invite);assert.equal(await guest.locator('#hostFields').isVisible(),false);
+  await guest.locator('#name').fill('Invité');await guest.locator('#enter').click();await visible(guest,'#meeting');
+  await Promise.all([host,guest].map(p=>p.waitForFunction(()=>document.querySelector('#tiles').children.length===2&&!document.querySelector('#send').disabled,{},{timeout:30000})));
+  await host.locator('#cam').click();await host.locator('#mic').click();
+  await guest.waitForFunction(()=>{const v=[...document.querySelectorAll('#tiles video')].find(v=>v.id!=='localVideo');return v&&v.videoWidth>0;},{},{timeout:30000});
+  await host.locator('#message').fill('Bonjour depuis WebRTC');await host.locator('#send').click();
+  await guest.getByText('Bonjour depuis WebRTC',{exact:false}).waitFor({timeout:30000});
+  await guest.locator('#message').fill('Réponse locale');await guest.locator('#send').click();
+  await host.getByText('Réponse locale',{exact:false}).waitFor({timeout:30000});
+  await dimensions(host,'meeting');
+  await host.locator('#cam').click();assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
+  await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');
+  host.on('dialog',d=>d.accept());await host.locator('#close').click();
+  await visible(host,'#lobby');await visible(guest,'#lobby');
+  assert.deepEqual(errors,[]);
+  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, room closure, viewport overflow checks OK');
+}finally{
+  await browser?.close();
+  server.kill();
+  await new Promise(r=>server.once('exit',r));
+  rmSync(dir,{recursive:true,force:true});
+}

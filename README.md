@@ -21,7 +21,7 @@ Prototype 0.1.0-alpha.1 de visioconférence privée sur hébergement mutualisé.
 
 ## Tests
 
-Exécuter python3 tests/smoke.py (lance un PHP local et teste l'API sur une base temporaire), php -l public/api.php, node --check public/app.js. La CI exécute ces vérifications. Un test WebRTC avec appareils et réseaux distincts, un audit sécurité et un contrôle visuel live restent indispensables avant utilisation réelle.
+Exécuter python3 tests/smoke.py (lance un PHP local et teste l'API sur une base temporaire), php -l public/api.php, node --check public/app.js. La CI exécute ces vérifications et un essai Chromium automatisé avec deux navigateurs, caméra/micro simulés, chat WebRTC et contrôles de débordement à six largeurs. Les captures des écrans d'accueil et de réunion sont conservées sept jours dans les artefacts CI. Un test WebRTC avec appareils et réseaux distincts, un audit sécurité et un contrôle visuel live restent indispensables avant utilisation réelle.
 
 ## Limites alpha
 
