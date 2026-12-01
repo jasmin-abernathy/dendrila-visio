@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
-<link rel="stylesheet" href="style.css?v=0.1.0-a7">
-<script src="app.js?v=0.1.0-a7" defer></script>
+<link rel="stylesheet" href="style.css?v=0.1.0-a8">
+<script src="app.js?v=0.1.0-a8" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -28,7 +28,7 @@
 </section>
 <section id="meeting" hidden>
   <div class="meetingHead"><div><p class="eyebrow">Salon privé</p><h1>Réunion en cours</h1><p id="connection" role="status">Connexion…</p><p id="speakerInfo" class="muted" hidden>Au premier plan : <strong id="speakerName"></strong> · sélection automatique</p></div><div><button id="copy" type="button">Copier l’invitation</button><button id="close" class="danger" type="button" hidden>Fermer le salon</button></div></div>
-  <div id="tiles" class="tiles" data-peer-count="0"><article id="localTile" class="tile localTile featured"><video id="localVideo" autoplay muted playsinline></video><button id="playLocal" type="button" class="previewPlay" aria-label="Afficher mon retour caméra" hidden>Afficher</button><div class="tileLabel"><span id="localName" class="tileName">Vous</span><span class="miniName" aria-hidden="true">Vous</span><span id="localState" class="tileState">Micro et caméra coupés</span></div></article></div>
+  <div id="tiles" class="tiles" data-peer-count="0" data-layout-mode="grid"><article id="localTile" class="tile localTile featured"><video id="localVideo" autoplay muted playsinline></video><button id="playLocal" type="button" class="previewPlay" aria-label="Afficher mon retour caméra" hidden>Afficher</button><div class="tileLabel"><span id="localName" class="tileName">Vous</span><span class="miniName" aria-hidden="true">Vous</span><span id="localState" class="tileState">Micro et caméra coupés</span></div></article></div>
   <div class="toolbar" aria-label="Contrôles de réunion">
     <button id="mic" aria-pressed="false" type="button">Micro désactivé</button>
     <button id="cam" aria-pressed="false" type="button">Caméra désactivée</button>

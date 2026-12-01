@@ -7,7 +7,8 @@ const localVideo=$('localVideo');
 localVideo.muted=true;localVideo.defaultMuted=true;localVideo.playsInline=true;
 let previewTrack=null, audioContext=null, micSource=null, analyser=null, meterTimer=0;
 let featuredId='local', candidateId=null, candidateSince=0, lastSpeakerSwitch=0, speakerTimer=0;
-const SPEECH_RMS=0.008, SPEECH_CONFIRM_MS=450, SPEAKER_HOLD_MS=1200, SPEAKER_DOMINANCE=1.35;
+let layoutMode='grid', silenceSince=null;
+const SPEECH_RMS=0.008, SPEECH_CONFIRM_MS=450, SPEAKER_HOLD_MS=1200, SPEAKER_DOMINANCE=1.35, SILENCE_GRID_MS=1500;
 function mediaError(message){$('mediaError').textContent=message||'';$('mediaError').hidden=!message;}
 function screenAvailable(){return typeof navigator.mediaDevices?.getDisplayMedia==='function';}
 function screenControl(){
@@ -131,21 +132,30 @@ $('entry').addEventListener('submit',async e=>{
 // Keep all video elements and their MediaStreams mounted; only the layout changes.
 function updateTileLayout(){
   const stage=$('tiles'),count=peers.size,previousCount=Number(stage.dataset.peerCount||0);
-  const old=featuredId;
-  if(!count)featuredId='local';
-  else if(previousCount===0||!(featuredId==='local'||peers.has(featuredId)))featuredId=peers.keys().next().value;
-  if(old!==featuredId||previousCount!==count){candidateId=null;candidateSince=0;lastSpeakerSwitch=performance.now();}
-  stage.dataset.peerCount=String(count);
-  stage.classList.toggle('has-peers',count>0);
-  let slot=0;
-  for(const [id,tile] of [['local',$('localTile')],...[...peers].map(([id,p])=>[id,p.tile.article])]){
-    const main=id===featuredId;
-    tile.classList.toggle('featured',main);tile.classList.toggle('stacked',!main);
-    if(main)delete tile.dataset.stackIndex;
-    else tile.dataset.stackIndex=String(slot++);
+  if(!count){
+    featuredId='local';layoutMode='grid';silenceSince=null;
+  }else if(previousCount===0||(featuredId!=='local'&&!peers.has(featuredId))){
+    // New group or departed speaker: start from an equal grid until speech is confirmed.
+    featuredId='local';layoutMode='grid';silenceSince=null;
   }
-  $('speakerName').textContent=count?(featuredId==='local'?'Vous':peers.get(featuredId).info.name):'';
-  $('speakerInfo').hidden=count===0;
+  if(previousCount!==count){candidateId=null;candidateSince=0;}
+  stage.dataset.peerCount=String(count);
+  stage.dataset.layoutMode=layoutMode;
+  stage.classList.toggle('has-peers',count>0);
+  let slot=0,index=0;
+  for(const [id,tile] of [['local',$('localTile')],...[...peers].map(([id,p])=>[id,p.tile.article])]){
+    const main=!count||(layoutMode==='speaker'&&id===featuredId);
+    const stacked=count>0&&layoutMode==='speaker'&&!main;
+    const grid=count>0&&layoutMode==='grid';
+    tile.classList.toggle('featured',main);
+    tile.classList.toggle('stacked',stacked);
+    tile.classList.toggle('gridTile',grid);
+    if(stacked)tile.dataset.stackIndex=String(slot++);else delete tile.dataset.stackIndex;
+    if(grid)tile.dataset.gridIndex=String(index++);else delete tile.dataset.gridIndex;
+  }
+  const showingSpeaker=count>0&&layoutMode==='speaker';
+  $('speakerName').textContent=showingSpeaker?(featuredId==='local'?'Vous':peers.get(featuredId).info.name):'';
+  $('speakerInfo').hidden=!showingSpeaker;
 }
 function stopPeerAnalysis(p){
   if(p.speakerSource)p.speakerSource.disconnect();
@@ -182,7 +192,11 @@ function sampleActiveSpeaker(){
   if(!current||stopped||!peers.size){$('speakerResume').hidden=true;return;}
   const ready=audioContext?.state==='running';
   $('speakerResume').hidden=ready||!(window.AudioContext||window.webkitAudioContext);
-  if(!ready){candidateId=null;candidateSince=0;return;}
+  if(!ready){
+    candidateId=null;candidateSince=0;silenceSince=null;
+    if(layoutMode!=='grid'){layoutMode='grid';updateTileLayout();}
+    return;
+  }
   const levels=[{id:'local',rms:sampleRms(analyser,audio,localSpeakerSamples)}];
   for(const p of peers.values()){
     ensurePeerAnalysis(p);
@@ -191,20 +205,29 @@ function sampleActiveSpeaker(){
   const main=levels.find(x=>x.id===featuredId)?.rms||0;
   const best=levels.reduce((a,b)=>a.rms>=b.rms?a:b);
   const now=performance.now();
-  // Retain the last speaker during silence, require a sustained stronger signal,
-  // and enforce a minimum display time to avoid rapid switches on noise.
-  if(best.id===featuredId||best.rms<SPEECH_RMS||(main>=SPEECH_RMS&&best.rms<main*SPEAKER_DOMINANCE)){
+  // Brief pauses keep the speaker visible; sustained silence restores an equal grid.
+  if(best.rms<SPEECH_RMS){
+    candidateId=null;candidateSince=0;
+    if(silenceSince===null)silenceSince=now;
+    if(layoutMode==='speaker'&&now-silenceSince>=SILENCE_GRID_MS){
+      layoutMode='grid';updateTileLayout();
+    }
+    return;
+  }
+  silenceSince=null;
+  if(layoutMode==='speaker'&&(best.id===featuredId||(main>=SPEECH_RMS&&best.rms<main*SPEAKER_DOMINANCE))){
     candidateId=null;candidateSince=0;return;
   }
+  // Speech must be sustained even when returning to the same speaker from the grid.
   if(candidateId!==best.id){candidateId=best.id;candidateSince=now;return;}
-  if(now-candidateSince<SPEECH_CONFIRM_MS||now-lastSpeakerSwitch<SPEAKER_HOLD_MS)return;
-  featuredId=best.id;lastSpeakerSwitch=now;candidateId=null;candidateSince=0;updateTileLayout();
+  if(now-candidateSince<SPEECH_CONFIRM_MS||(layoutMode==='speaker'&&now-lastSpeakerSwitch<SPEAKER_HOLD_MS))return;
+  featuredId=best.id;layoutMode='speaker';lastSpeakerSwitch=now;candidateId=null;candidateSince=0;updateTileLayout();
 }
 function startSpeakerTracking(){
   clearInterval(speakerTimer);speakerTimer=setInterval(sampleActiveSpeaker,150);
 }
 function stopSpeakerTracking(){
-  clearInterval(speakerTimer);speakerTimer=0;candidateId=null;candidateSince=0;featuredId='local';lastSpeakerSwitch=0;
+  clearInterval(speakerTimer);speakerTimer=0;candidateId=null;candidateSince=0;featuredId='local';lastSpeakerSwitch=0;layoutMode='grid';silenceSince=null;
   $('speakerResume').hidden=true;
 }
 $('speakerResume').onclick=()=>{prepareAudioContext();};

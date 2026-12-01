@@ -80,7 +80,7 @@ try{
   await guest.locator('#name').fill('Invité');await guest.locator('#enter').click();await visible(guest,'#meeting');
   await Promise.all([host,guest].map(p=>p.waitForFunction(()=>document.querySelector('#tiles').children.length===2&&!document.querySelector('#send').disabled,{},{timeout:30000})));
   async function checkLayout(count,phase){
-    await host.waitForFunction(n=>document.getElementById('tiles').dataset.peerCount===String(n),count,{timeout:20000});
+    await host.waitForFunction(n=>document.getElementById('tiles').dataset.peerCount===String(n)&&document.getElementById('tiles').dataset.layoutMode==='speaker',count,{timeout:20000});
     for(const width of [320,375,390,430,768,1280]){
       await host.setViewportSize({width,height:900});
       const g=await host.evaluate(()=>{
@@ -101,7 +101,6 @@ try{
     }
     await dimensions(host,phase);
   }
-  await checkLayout(1,'duo');
   await guest.locator('#mic').click();
   // Verify a real received audio track is analysed before simulating deterministic RMS levels.
   await host.waitForFunction(()=>[...peers.values()].some(p=>p.speakerAnalyser&&p.speakerTrack?.readyState==='live'&&!p.speakerTrack.muted&&sampleRms(p.speakerAnalyser,p.speakerTrack,p.speakerSamples)>0.001),{},{timeout:20000});
@@ -114,18 +113,53 @@ try{
       return native.call(this,samples);
     };
   });
-  async function speech(local,remote,expected){
+  async function setSpeech(local,remote){
     await host.evaluate(([l,r])=>{window.testSpeech={local:l,remote:r};},[local,remote]);
-    await host.waitForFunction(isLocal=>document.getElementById('localTile').classList.contains('featured')===isLocal,expected,{timeout:10000});
   }
-  await speech(0.06,0,true);
+  async function waitMode(mode){
+    await host.waitForFunction(m=>document.getElementById('tiles').dataset.layoutMode===m,mode,{timeout:10000});
+  }
+  async function speech(local,remote,expected){
+    await setSpeech(local,remote);
+    await host.waitForFunction(isLocal=>document.getElementById('tiles').dataset.layoutMode==='speaker'&&document.getElementById('localTile').classList.contains('featured')===isLocal,expected,{timeout:10000});
+  }
+  async function checkGrid(count,phase){
+    await host.waitForFunction(n=>document.getElementById('tiles').dataset.peerCount===String(n)&&document.getElementById('tiles').dataset.layoutMode==='grid',count,{timeout:20000});
+    for(const width of [320,375,390,430,768,1280]){
+      await host.setViewportSize({width,height:900});
+      const g=await host.evaluate(()=>{
+        const stage=document.getElementById('tiles'),s=stage.getBoundingClientRect();
+        const tiles=[...stage.querySelectorAll('.gridTile')].sort((a,b)=>Number(a.dataset.gridIndex)-Number(b.dataset.gridIndex)).map(e=>{const r=e.getBoundingClientRect();return {x:r.x-s.x,y:r.y-s.y,w:r.width,h:r.height,position:getComputedStyle(e).position};});
+        return {tiles,w:s.width,h:s.height,featured:stage.querySelectorAll('.featured,.stacked').length,display:getComputedStyle(stage).display,sameTrack:document.getElementById('localVideo').srcObject.getVideoTracks()[0]===window.originalLocalTrack,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth+1};
+      });
+      const p=g.tiles;
+      assert.equal(g.display,'grid');assert.equal(g.featured,0);assert.equal(p.length,count+1);assert(g.sameTrack&&!g.overflow);
+      assert(p.every(r=>r.position==='relative'&&r.x>=-1&&r.y>=-1&&r.x+r.w<=g.w+1&&r.y+r.h<=g.h+1),JSON.stringify(g));
+      assert(Math.abs(p[0].y-p[1].y)<1&&Math.abs(p[0].w-p[1].w)<1&&p[1].x>=p[0].x+p[0].w,JSON.stringify(g));
+      if(count===1)assert(Math.abs(p[0].h-g.h)<1&&Math.abs(p[1].h-g.h)<1,JSON.stringify(g));
+      else{
+        assert(p[2].y>=p[0].y+p[0].h&&Math.abs(p[2].h-p[0].h)<1,JSON.stringify(g));
+        if(count===2)assert(Math.abs(p[2].w-g.w)<1,JSON.stringify(g));
+        else assert(Math.abs(p[2].w-p[0].w)<1&&Math.abs(p[3].x-p[1].x)<1&&Math.abs(p[3].y-p[2].y)<1&&Math.abs(p[3].h-p[2].h)<1,JSON.stringify(g));
+      }
+    }
+    await dimensions(host,phase);
+  }
+  await setSpeech(0,0);await checkGrid(1,'grille-duo');
+  // Noise shorter than confirmation must not leave the grid.
+  await setSpeech(0.1,0);await host.waitForTimeout(150);await setSpeech(0,0);await host.waitForTimeout(700);
+  assert.equal(await host.locator('#tiles').getAttribute('data-layout-mode'),'grid');
+  await speech(0.06,0,true);await checkLayout(1,'orateur-duo');
   await speech(0,0.07,false);
-  // A brief noise and subsequent silence must not switch away from the last speaker.
-  await host.evaluate(()=>{window.testSpeech={local:0.1,remote:0};});
-  await host.waitForTimeout(150);
-  await host.evaluate(()=>{window.testSpeech={local:0,remote:0};});
-  await host.waitForTimeout(1500);
-  assert.equal(await host.locator('#localTile').evaluate(e=>e.classList.contains('featured')),false);
+  // A short pause keeps the speaker; a sustained pause returns to the grid.
+  await setSpeech(0,0);await host.waitForTimeout(400);
+  assert.equal(await host.locator('#tiles').getAttribute('data-layout-mode'),'speaker');
+  await waitMode('grid');await checkGrid(1,'retour-grille-duo');
+  // The same last speaker must still be confirmed before leaving the grid.
+  await setSpeech(0,0.07);await host.waitForTimeout(150);
+  assert.equal(await host.locator('#tiles').getAttribute('data-layout-mode'),'grid');
+  await speech(0,0.07,false);
+  await setSpeech(0,0);await waitMode('grid');
   assert.equal(await host.evaluate(()=>window.localOutputConnections),0);
   // Group layout checks use additional API participants (no physical media).
   async function roomApi(action,fields={},token){
@@ -135,13 +169,14 @@ try{
   }
   const key=new URLSearchParams(new URL(invite).hash.slice(1)).get('join');
   const extra1=await roomApi('join',{name:'Troisième',invite:key});
-  await checkLayout(2,'trio');
+  await checkGrid(2,'grille-trio');
   const extra2=await roomApi('join',{name:'Quatrième',invite:key});
-  await checkLayout(3,'quatre');
+  await checkGrid(3,'grille-quatre');
   // Local speaker takes the full stage while three other people remain in the stack.
   await speech(0.06,0,true);
-  await checkLayout(3,'quatre-local');
-  await speech(0,0.07,false);
+  await checkLayout(3,'orateur-quatre-local');
+  await speech(0,0.07,false);await checkLayout(3,'orateur-quatre-distant');
+  await setSpeech(0,0);await checkGrid(3,'retour-grille-quatre');
   await roomApi('leave',{},extra2.token);await roomApi('leave',{},extra1.token);
   await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='1',{},{timeout:20000});
   // A successful share uses an unmirrored local preview; the camera mirror returns afterwards.
@@ -173,12 +208,13 @@ try{
   assert.equal(await host.locator('#localTile').evaluate(v=>getComputedStyle(v).position),'relative');
   assert.equal(await host.locator('#localVideo').evaluate(v=>v.srcObject.getVideoTracks()[0]===window.originalLocalTrack),true);
   assert.equal(await host.locator('#localTile').evaluate(e=>e.classList.contains('featured')),true);
+  assert.equal(await host.locator('#tiles').getAttribute('data-layout-mode'),'grid');
   await host.locator('#cam').click();assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
   await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#micLevel').evaluate(el=>el.value),0);
   host.on('dialog',d=>d.accept());await host.locator('#close').click();
   await visible(host,'#lobby');await visible(guest,'#lobby');
   assert.deepEqual(errors,[]);
-  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
+  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{
   await browser?.close();
   if(server.exitCode===null){const exited=new Promise(r=>server.once('exit',r));try{process.kill(-server.pid,'SIGTERM');}catch{}await exited;}
