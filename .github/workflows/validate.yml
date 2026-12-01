@@ -1,0 +1,32 @@
+name: Validate
+on:
+  push:
+    paths:
+      - 'public/**'
+      - 'private/config.example.php'
+      - 'tests/**'
+      - '.github/workflows/validate.yml'
+  pull_request:
+    paths:
+      - 'public/**'
+      - 'private/config.example.php'
+      - 'tests/**'
+      - '.github/workflows/validate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: visio-validate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite
+          coverage: none
+      - run: php -l public/api.php && php -l private/config.example.php && node --check public/app.js && python3 tests/smoke.py
