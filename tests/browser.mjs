@@ -84,17 +84,49 @@ try{
     for(const width of [320,375,390,430,768,1280]){
       await host.setViewportSize({width,height:900});
       const g=await host.evaluate(()=>{
-        const stage=document.getElementById('tiles'),local=document.getElementById('localTile');
-        const s=stage.getBoundingClientRect(),l=local.getBoundingClientRect();
-        return {position:getComputedStyle(local).position,ratio:l.width/s.width,right:s.right-l.right,bottom:s.bottom-l.bottom,remote:[...stage.querySelectorAll('.peerTile video')].map(v=>getComputedStyle(v).transform),sameTrack:document.getElementById('localVideo').srcObject.getVideoTracks()[0]===window.originalLocalTrack,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth+1};
+        const stage=document.getElementById('tiles'),s=stage.getBoundingClientRect();
+        const main=[...stage.querySelectorAll('.featured')].map(e=>{const r=e.getBoundingClientRect();return {width:r.width/s.width,height:r.height/s.height,position:getComputedStyle(e).position};});
+        const stack=[...stage.querySelectorAll('.stacked')].sort((a,b)=>Number(a.dataset.stackIndex)-Number(b.dataset.stackIndex)).map(e=>{const r=e.getBoundingClientRect();return {position:getComputedStyle(e).position,ratio:r.width/s.width,right:s.right-r.right,bottom:s.bottom-r.bottom,top:r.top-s.top,height:r.height};});
+        return {main,stack,remote:[...stage.querySelectorAll('.peerTile video')].map(v=>getComputedStyle(v).transform),sameTrack:document.getElementById('localVideo').srcObject.getVideoTracks()[0]===window.originalLocalTrack,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth+1};
       });
-      assert.equal(g.position,'absolute');assert(g.ratio<.4&&g.ratio>.1,JSON.stringify(g));
-      assert(g.right>=0&&g.right<20&&g.bottom>=0&&g.bottom<20,JSON.stringify(g));
+      assert.equal(g.main.length,1);assert(g.main[0].width>.99&&g.main[0].height>.99&&g.main[0].position==='relative',JSON.stringify(g));
+      assert.equal(g.stack.length,count);
+      for(const [i,tile] of g.stack.entries()){
+        assert.equal(tile.position,'absolute');assert(tile.ratio<.4&&tile.ratio>.1,JSON.stringify(g));
+        assert(tile.right>=0&&tile.right<20&&tile.bottom>=0&&tile.top>=0,JSON.stringify(g));
+        if(i===0)assert(tile.bottom<20,JSON.stringify(g));
+        else assert(tile.bottom>=g.stack[i-1].bottom+g.stack[i-1].height-1,JSON.stringify(g));
+      }
       assert.equal(g.remote.length,count);assert(g.remote.every(t=>t==='none'));assert(g.sameTrack);assert(!g.overflow);
     }
     await dimensions(host,phase);
   }
   await checkLayout(1,'duo');
+  await guest.locator('#mic').click();
+  // Verify a real received audio track is analysed before simulating deterministic RMS levels.
+  await host.waitForFunction(()=>[...peers.values()].some(p=>p.speakerAnalyser&&p.speakerTrack?.readyState==='live'&&!p.speakerTrack.muted&&sampleRms(p.speakerAnalyser,p.speakerTrack,p.speakerSamples)>0.001),{},{timeout:20000});
+  await host.evaluate(()=>{
+    window.testSpeech={local:0,remote:0};
+    const native=AnalyserNode.prototype.getFloatTimeDomainData;
+    AnalyserNode.prototype.getFloatTimeDomainData=function(samples){
+      if(this===analyser){samples.fill(window.testSpeech.local);return;}
+      if([...peers.values()].some(p=>p.speakerAnalyser===this)){samples.fill(window.testSpeech.remote);return;}
+      return native.call(this,samples);
+    };
+  });
+  async function speech(local,remote,expected){
+    await host.evaluate(([l,r])=>{window.testSpeech={local:l,remote:r};},[local,remote]);
+    await host.waitForFunction(isLocal=>document.getElementById('localTile').classList.contains('featured')===isLocal,expected,{timeout:10000});
+  }
+  await speech(0.06,0,true);
+  await speech(0,0.07,false);
+  // A brief noise and subsequent silence must not switch away from the last speaker.
+  await host.evaluate(()=>{window.testSpeech={local:0.1,remote:0};});
+  await host.waitForTimeout(150);
+  await host.evaluate(()=>{window.testSpeech={local:0,remote:0};});
+  await host.waitForTimeout(1500);
+  assert.equal(await host.locator('#localTile').evaluate(e=>e.classList.contains('featured')),false);
+  assert.equal(await host.evaluate(()=>window.localOutputConnections),0);
   // Group layout checks use additional API participants (no physical media).
   async function roomApi(action,fields={},token){
     const headers={'Content-Type':'application/json','Origin':origin};if(token)headers.Authorization='Bearer '+token;
@@ -106,6 +138,10 @@ try{
   await checkLayout(2,'trio');
   const extra2=await roomApi('join',{name:'Quatrième',invite:key});
   await checkLayout(3,'quatre');
+  // Local speaker takes the full stage while three other people remain in the stack.
+  await speech(0.06,0,true);
+  await checkLayout(3,'quatre-local');
+  await speech(0,0.07,false);
   await roomApi('leave',{},extra2.token);await roomApi('leave',{},extra1.token);
   await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='1',{},{timeout:20000});
   // A successful share uses an unmirrored local preview; the camera mirror returns afterwards.
@@ -136,12 +172,13 @@ try{
   await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='0',{},{timeout:20000});
   assert.equal(await host.locator('#localTile').evaluate(v=>getComputedStyle(v).position),'relative');
   assert.equal(await host.locator('#localVideo').evaluate(v=>v.srcObject.getVideoTracks()[0]===window.originalLocalTrack),true);
+  assert.equal(await host.locator('#localTile').evaluate(e=>e.classList.contains('featured')),true);
   await host.locator('#cam').click();assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
   await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#micLevel').evaluate(el=>el.value),0);
   host.on('dialog',d=>d.accept());await host.locator('#close').click();
   await visible(host,'#lobby');await visible(guest,'#lobby');
   assert.deepEqual(errors,[]);
-  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, local-only mirror, solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
+  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{
   await browser?.close();
   if(server.exitCode===null){const exited=new Promise(r=>server.once('exit',r));try{process.kill(-server.pid,'SIGTERM');}catch{}await exited;}

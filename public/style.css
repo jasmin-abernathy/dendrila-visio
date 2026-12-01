@@ -3,27 +3,39 @@
 
 .previewPlay{margin:.5rem .75rem;align-self:stretch} .micCheck{display:grid;gap:.25rem;background:#fff;border:1px solid var(--line);border-radius:1rem;padding:1rem;margin:0 0 1rem}.micCheck meter{width:100%;height:1.3rem;display:block;margin:.35rem 0;accent-color:var(--green)}.micCheck button{margin:0 0 .4rem}.mediaError{background:#fff1f1;border:1px solid #e6bcbc;color:#842525;padding:.8rem;border-radius:.65rem;margin:.5rem 0 1rem}.micCheck label{display:block}
 
-/* Local-only mirror and adaptive meeting stage. Do not transform remote streams. */
+/* Mirror only the local camera; arrange other tiles in a right-hand stack. */
 #localVideo.mirrored{transform:scaleX(-1)}
-.tiles{position:relative;grid-template-columns:minmax(0,1fr)}
 .meetingHead{margin-bottom:.8rem}
+#speakerInfo{margin:.35rem 0 0}
+.tiles{position:relative;grid-template-columns:minmax(0,1fr)}
 .miniName{display:none}
-.tiles.has-peers{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
-.tiles[data-peer-count="1"]{grid-template-columns:minmax(0,1fr)}
-.tiles.has-peers .peerTile .tileLabel{order:-1;min-height:2.4rem;align-items:center}
-.tiles.has-peers .peerTile video{flex:1;min-height:0;max-height:62vh}
-.tiles.has-peers .localTile{position:absolute;z-index:2;right:.65rem;bottom:.65rem;width:clamp(100px,25%,200px);border:2px solid #e6efe7;box-shadow:0 3px 14px #0005;border-radius:.65rem}
-.tiles.has-peers .localTile video{aspect-ratio:16/10}
-.tiles.has-peers .localTile .tileLabel{padding:.25rem .4rem;gap:0;line-height:1.3;font-size:.75rem}
-.tiles.has-peers .localTile .miniName{display:inline;font-weight:700}
-.tiles.has-peers #localName,.tiles.has-peers #localState{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.tiles.has-peers .localTile .previewPlay{margin:.25rem;padding:.3rem;font-size:.75rem;min-height:44px}
-.tiles[data-peer-count="3"] .localTile{right:.65rem;bottom:.65rem;width:clamp(100px,25%,200px)}
+.tiles.has-peers{
+  --stack-width:clamp(96px,24%,180px);
+  --stack-height:clamp(78px,12vh,108px);
+  --stack-gap:.4rem;
+  --stack-inset:.6rem;
+  height:clamp(340px,64vh,600px);
+  display:block;
+  isolation:isolate;
+}
+.tiles.has-peers .featured{height:100%;width:100%;min-height:0}
+.tiles.has-peers .featured .tileLabel{order:-1;min-height:2.4rem;align-items:center}
+.tiles.has-peers .featured video{flex:1;min-height:0;height:0;aspect-ratio:auto;object-fit:contain}
+.tiles.has-peers .stacked{
+  position:absolute;z-index:2;right:var(--stack-inset);
+  width:var(--stack-width);height:var(--stack-height);
+  border:2px solid #e6efe7;box-shadow:0 3px 14px #0005;border-radius:.65rem;
+}
+.tiles.has-peers .stacked[data-stack-index="0"]{bottom:var(--stack-inset)}
+.tiles.has-peers .stacked[data-stack-index="1"]{bottom:calc(var(--stack-inset) + var(--stack-height) + var(--stack-gap))}
+.tiles.has-peers .stacked[data-stack-index="2"]{bottom:calc(var(--stack-inset) + 2 * (var(--stack-height) + var(--stack-gap)))}
+.tiles.has-peers .stacked video{flex:1;min-height:0;height:0;aspect-ratio:auto;object-fit:contain}
+.tiles.has-peers .stacked .tileLabel{flex:none;padding:.25rem .4rem;gap:0;line-height:1.3;font-size:.75rem;min-height:1.45rem;overflow:hidden}
+.tiles.has-peers .stacked .tileName{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tiles.has-peers .stacked .miniName{display:inline;font-weight:700}
+.tiles.has-peers .stacked .tileState,.tiles.has-peers .stacked #localName{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.tiles.has-peers .stacked .previewPlay{position:absolute;inset:auto .25rem 1.65rem;z-index:1;margin:0;padding:.3rem;font-size:.75rem;min-height:44px}
 @media(max-width:600px){
-  .tiles.has-peers{gap:.5rem}
-  .tiles[data-peer-count="2"]{grid-template-columns:minmax(0,1fr)}
-  .tiles.has-peers .localTile{width:clamp(94px,30%,145px);right:.4rem;bottom:.4rem}
-  .tiles.has-peers .peerTile .tileLabel{font-size:.75rem;padding:.4rem .5rem;min-height:2.1rem}
-  .tiles[data-peer-count="3"] .peerTile .tileLabel{align-content:flex-start;min-height:3.3rem}
-  .tiles[data-peer-count="3"] .localTile{width:clamp(94px,30%,145px)}
+  .tiles.has-peers{--stack-width:clamp(94px,30%,136px);--stack-height:clamp(70px,11vh,88px);--stack-inset:.4rem}
+  .tiles.has-peers .featured .tileLabel{font-size:.8rem;padding:.45rem .6rem;min-height:2.1rem}
 }
