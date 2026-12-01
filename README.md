@@ -30,3 +30,7 @@ Maillage 4 maximum, pas de SFU, pas de reprise automatique ICE, pas de salle d'a
 ## Cible
 
 visio.advarp.org ; dépôt privé pendant les tests. Conserver le certificat et le sous-domaine déjà créés, sans réactiver Galène.
+
+## Outillage o2switch
+
+Le script CLI tools/install.php initialise une configuration privée et un code organisateur aléatoire sans les exposer dans les logs. tools/deploy-o2switch.sh est limité au DocumentRoot de visio.advarp.org, préserve les fichiers existants, utilise une clé de lecture dédiée et vérifie les assets HTTPS. Examiner le dry-run/inventaire et les règles locales avant la première installation. L'autorisation GitHub de la clé et l'inscription au contrôleur de synchronisation sont des opérations d'infrastructure distinctes.

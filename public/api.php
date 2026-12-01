@@ -53,7 +53,7 @@ try {
     if (($_SERVER['REQUEST_METHOD']??'')!=='POST') reject(405,'Utilisez POST.');
     if (strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json') reject(415,'JSON requis.');
     if (isset($_SERVER['HTTP_SEC_FETCH_SITE']) && !in_array($_SERVER['HTTP_SEC_FETCH_SITE'],['same-origin','none'],true)) reject(403,'Origine refusée.');
-    $path=getenv('DENDRILA_VISIO_CONFIG') ?: dirname(__DIR__).'/private/config.php';
+    $path=getenv('DENDRILA_VISIO_CONFIG') ?: getenv('REDIRECT_DENDRILA_VISIO_CONFIG') ?: dirname(__DIR__).'/private/config.php';
     if (!is_file($path)) reject(503,'Service en cours de configuration.');
     $config=require $path;
     if (!is_array($config) || empty($config['password_hash']) || empty($config['rate_secret']) || empty($config['database'])) reject(503,'Configuration incomplète.');

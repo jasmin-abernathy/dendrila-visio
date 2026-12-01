@@ -15,13 +15,14 @@ const hash=execFileSync('php',['-r','echo password_hash($argv[1],PASSWORD_DEFAUL
 const cfg={origin,password_hash:hash,rate_secret:'local-test-only',database:join(dir,'visio.sqlite'),ice_servers:[]};
 const code=execFileSync('php',['-r','echo var_export(json_decode($argv[1],true),true);',JSON.stringify(cfg)],{encoding:'utf8'});
 const config=join(dir,'config.php');writeFileSync(config,'<?php return '+code+';');
-const server=spawn('php',['-S','127.0.0.1:'+port,'-t',resolve('public')],{env:{...process.env,DENDRILA_VISIO_CONFIG:config},stdio:'ignore'});
+const server=spawn('php',['-S','127.0.0.1:'+port,'-t',resolve('public')],{env:{...process.env,DENDRILA_VISIO_CONFIG:config,PHP_CLI_SERVER_WORKERS:'4'},detached:true,stdio:['ignore','ignore','pipe']});
+let serverLog='';server.stderr.on('data',d=>{serverLog=(serverLog+d.toString()).slice(-30000);});
 let browser;
 try{
   let ready=false;
   for(let i=0;i<80;i++){try{ready=(await fetch(origin)).ok;if(ready)break;}catch{}await new Promise(r=>setTimeout(r,100));}
   assert(ready,'PHP failed to start');
-  browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']});
+  browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required','--no-proxy-server']});
   const contexts=await Promise.all([browser.newContext({permissions:['camera','microphone']}),browser.newContext({permissions:['camera','microphone']})]);
   const [host,guest]=await Promise.all(contexts.map(c=>c.newPage()));
   const errors=[];for(const p of [host,guest])p.on('pageerror',e=>errors.push(String(e)));
@@ -36,11 +37,11 @@ try{
       }
     }
   }
-  await host.goto(origin);await dimensions(host,'lobby');
+  await host.goto(origin,{waitUntil:'domcontentloaded'});await dimensions(host,'lobby');
   await host.locator('#name').fill('Organisateur');await host.locator('#password').fill(password);await host.locator('#enter').click();
   await visible(host,'#meeting');assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
   const invite=host.url();assert.match(invite,/#join=[a-f0-9]{64}$/);
-  await guest.goto(invite);assert.equal(await guest.locator('#hostFields').isVisible(),false);
+  await guest.goto(invite,{waitUntil:'domcontentloaded'});assert.equal(await guest.locator('#hostFields').isVisible(),false);
   await guest.locator('#name').fill('Invité');await guest.locator('#enter').click();await visible(guest,'#meeting');
   await Promise.all([host,guest].map(p=>p.waitForFunction(()=>document.querySelector('#tiles').children.length===2&&!document.querySelector('#send').disabled,{},{timeout:30000})));
   await host.locator('#cam').click();await host.locator('#mic').click();
@@ -56,9 +57,8 @@ try{
   await visible(host,'#lobby');await visible(guest,'#lobby');
   assert.deepEqual(errors,[]);
   console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, room closure, viewport overflow checks OK');
-}finally{
+}catch(e){console.error(serverLog);throw e;}finally{
   await browser?.close();
-  server.kill();
-  await new Promise(r=>server.once('exit',r));
+  if(server.exitCode===null){const exited=new Promise(r=>server.once('exit',r));try{process.kill(-server.pid,'SIGTERM');}catch{}await exited;}
   rmSync(dir,{recursive:true,force:true});
 }
