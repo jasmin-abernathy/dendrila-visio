@@ -46,7 +46,35 @@ try{
   await guest.goto(invite,{waitUntil:'domcontentloaded'});assert.equal(await guest.locator('#hostFields').isVisible(),false);
   await guest.locator('#name').fill('Invité');await guest.locator('#enter').click();await visible(guest,'#meeting');
   await Promise.all([host,guest].map(p=>p.waitForFunction(()=>document.querySelector('#tiles').children.length===2&&!document.querySelector('#send').disabled,{},{timeout:30000})));
-  await host.locator('#cam').click();await host.locator('#mic').click();
+  // Simulate a browser rejecting the initial local video playback attempt.
+  await host.evaluate(()=>{
+    const v=document.getElementById('localVideo'), native=v.play.bind(v);
+    window.testPreviewBlocked=true;
+    v.play=()=>window.testPreviewBlocked?Promise.reject(new DOMException('Autoplay blocked','NotAllowedError')):native();
+  });
+  await host.locator('#cam').click();
+  await host.locator('#playLocal').waitFor({state:'visible',timeout:10000});
+  await host.evaluate(()=>{window.testPreviewBlocked=false;});
+  await host.locator('#playLocal').click();
+  await host.waitForFunction(()=>{const v=document.getElementById('localVideo');return v.videoWidth>0&&!v.paused;},{},{timeout:20000});
+  await host.locator('#mic').click();
+  await host.locator('#listen').waitFor({state:'visible'});
+  await host.waitForFunction(()=>!document.getElementById('listen').disabled,{},{timeout:10000});
+  assert.equal(await host.locator('#listen').getAttribute('aria-pressed'),'false');
+  assert.equal(await host.locator('#localVideo').evaluate(v=>v.srcObject.getAudioTracks().length),0);
+  await host.locator('#listen').click();
+  await host.waitForFunction(()=>document.getElementById('listen').getAttribute('aria-pressed')==='true',{},{timeout:10000});
+  await host.locator('#listen').click();
+  assert.equal(await host.locator('#listen').getAttribute('aria-pressed'),'false');
+  // A refused screen capture must leave other media on and show a useful message.
+  if(await host.locator('#screen').isEnabled()){
+    await host.evaluate(()=>{navigator.mediaDevices.getDisplayMedia=()=>Promise.reject(new DOMException('Permission denied by user','NotAllowedError'));});
+    await host.locator('#screen').click();
+    await host.locator('#mediaError').waitFor({state:'visible'});
+    assert.match(await host.locator('#mediaError').innerText(),/Partage d’écran refusé/);
+    assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'true');
+    assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'true');
+  }
   await guest.waitForFunction(()=>{const v=[...document.querySelectorAll('#tiles video')].find(v=>v.id!=='localVideo');return v&&v.videoWidth>0;},{},{timeout:30000});
   await host.locator('#message').fill('Bonjour depuis WebRTC');await host.locator('#send').click();
   await guest.getByText('Bonjour depuis WebRTC',{exact:false}).waitFor({timeout:30000});
@@ -54,7 +82,7 @@ try{
   await host.getByText('Réponse locale',{exact:false}).waitFor({timeout:30000});
   await dimensions(host,'meeting');
   await host.locator('#cam').click();assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
-  await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');
+  await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#listen').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#listen').isDisabled(),true);assert.equal(await host.locator('#micLevel').evaluate(el=>el.value),0);
   host.on('dialog',d=>d.accept());await host.locator('#close').click();
   await visible(host,'#lobby');await visible(guest,'#lobby');
   assert.deepEqual(errors,[]);

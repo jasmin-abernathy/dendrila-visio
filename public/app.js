@@ -3,8 +3,107 @@ const $=id=>document.getElementById(id);
 const invitePattern=/^[a-f0-9]{64}$/;
 let current=null, peers=new Map(), ack=0, polling=false, stopped=true, timer=0, failures=0;
 let audio=null, camera=null, screen=null;
-const localStream=new MediaStream();
-$('localVideo').srcObject=localStream;
+const localVideo=$('localVideo');
+localVideo.muted=true;localVideo.defaultMuted=true;localVideo.playsInline=true;
+let previewTrack=null, audioContext=null, micSource=null, analyser=null, monitorGain=null, meterTimer=0, monitoring=false;
+function mediaError(message){$('mediaError').textContent=message||'';$('mediaError').hidden=!message;}
+function screenAvailable(){return typeof navigator.mediaDevices?.getDisplayMedia==='function';}
+function screenControl(){
+  $('screen').disabled=!screenAvailable();
+  $('screenHint').hidden=screenAvailable();
+}
+screenControl();
+function updatePreviewControl(){
+  $('playLocal').hidden=!(previewTrack&&previewTrack.readyState==='live'&&(localVideo.paused||localVideo.readyState<2));
+}
+function playPreview(){
+  if(!previewTrack)return;
+  updatePreviewControl();
+  try{Promise.resolve(localVideo.play()).then(updatePreviewControl).catch(updatePreviewControl);}
+  catch{updatePreviewControl();}
+}
+for(const event of ['playing','pause','loadeddata','emptied','waiting'])localVideo.addEventListener(event,updatePreviewControl);
+$('playLocal').onclick=()=>playPreview();
+function friendlyMediaError(e,kind){
+  if(e?.name==='NotAllowedError'||e?.name==='PermissionDeniedError'||/permission denied/i.test(e?.message||'')){
+    return kind==='screen'?'Partage d’écran refusé ou annulé par le navigateur. Le micro et la caméra restent inchangés. Essayez depuis un ordinateur si nécessaire.':'Accès '+(kind==='audio'?'au micro':'à la caméra')+' refusé. Vérifiez les autorisations du site et du navigateur dans les paramètres de l’appareil.';
+  }
+  if(e?.name==='NotFoundError')return kind==='screen'?'Aucune source de partage disponible.':kind==='audio'?'Aucun microphone disponible.':'Aucune caméra disponible.';
+  if(e?.name==='NotReadableError')return 'Périphérique indisponible : vérifiez qu’une autre application ne l’utilise pas.';
+  if(e?.name==='InvalidStateError')return 'Gardez cette page au premier plan puis réessayez.';
+  return 'Impossible d’activer '+(kind==='audio'?'le micro':kind==='video'?'la caméra':'le partage d’écran')+'. Réessayez ou utilisez un autre navigateur.';
+}
+function refreshPlayback(){
+  $('play').hidden=![...peers.values()].some(p=>!p.closed&&p.stream.getTracks().length&&p.tile.video.paused);
+}
+function playPeer(p){
+  if(p.closed||!p.stream.getTracks().length)return Promise.resolve();
+  let attempt;
+  try{attempt=p.tile.video.play();}catch{refreshPlayback();return Promise.resolve();}
+  return Promise.resolve(attempt).catch(()=>{}).finally(refreshPlayback);
+}
+function audioControl(){
+  $('listen').disabled=!audio||!monitorGain;
+  $('listen').setAttribute('aria-pressed',String(monitoring));
+  $('listen').textContent=monitoring?'Couper mon retour son':'Écouter mon micro (casque)';
+}
+function stopMicMeter(){
+  clearInterval(meterTimer);meterTimer=0;monitoring=false;
+  if(monitorGain){monitorGain.gain.value=0;monitorGain.disconnect();}
+  if(micSource)micSource.disconnect();
+  if(analyser)analyser.disconnect();
+  micSource=analyser=monitorGain=null;
+  $('micLevel').value=0;
+  $('meterStatus').textContent='Micro coupé';
+  audioControl();
+}
+function prepareAudioContext(){
+  try{
+    const Ctx=window.AudioContext||window.webkitAudioContext;
+    if(!Ctx)return null;
+    if(!audioContext||audioContext.state==='closed')audioContext=new Ctx();
+    if(audioContext.state!=='running')void audioContext.resume().catch(()=>{});
+    return audioContext;
+  }catch{return null;}
+}
+function startMicMeter(){
+  stopMicMeter();
+  if(!audio)return;
+  const ctx=audioContext;
+  if(!ctx||ctx.state==='closed'){$('meterStatus').textContent='Mesure du niveau indisponible sur ce navigateur.';return;}
+  try{
+    micSource=ctx.createMediaStreamSource(new MediaStream([audio]));
+    analyser=ctx.createAnalyser();analyser.fftSize=1024;
+    monitorGain=ctx.createGain();monitorGain.gain.value=0;
+    micSource.connect(analyser);analyser.connect(monitorGain);monitorGain.connect(ctx.destination);
+    const samples=new Float32Array(analyser.fftSize);
+    const measure=()=>{
+      if(ctx.state!=='running'){$('micLevel').value=0;$('meterStatus').textContent='Mesure en pause — touchez Activer le test micro.';$('resumeMeter').hidden=false;return;}
+      $('resumeMeter').hidden=true;
+      analyser.getFloatTimeDomainData(samples);
+      let sum=0;for(const n of samples)sum+=n*n;
+      const rms=Math.sqrt(sum/samples.length);
+      const level=Math.min(100,Math.round(rms*260));
+      $('micLevel').value=level;
+      const label=level>75?'Signal fort':level>5?'Signal détecté':'Parlez pour tester votre micro';
+      if($('meterStatus').textContent!==label)$('meterStatus').textContent=label;
+    };
+    meterTimer=setInterval(measure,125);measure();
+  }catch{stopMicMeter();$('meterStatus').textContent='Mesure du niveau indisponible.';}
+  audioControl();
+}
+$('resumeMeter').onclick=()=>{if(audio){prepareAudioContext();if(!monitorGain)startMicMeter();}};
+$('listen').onclick=async()=>{
+  if(!audio||!monitorGain||!audioContext)return;
+  mediaError('');
+  if(monitoring){monitorGain.gain.value=0;monitoring=false;audioControl();return;}
+  const gain=monitorGain,ctx=audioContext;
+  try{
+    if(ctx.state!=='running')await ctx.resume();
+    if(monitorGain!==gain||!audio||ctx.state!=='running')return;
+    gain.gain.value=0.25;monitoring=true;audioControl();
+  }catch{mediaError('Retour son indisponible. Vérifiez les réglages audio de votre navigateur.');}
+};
 function error(message){$('error').textContent=message||'';$('error').hidden=!message;}
 function status(message){$('connection').textContent=message;}
 function invitation(){return new URLSearchParams(location.hash.slice(1)).get('join')||'';}
@@ -37,7 +136,7 @@ $('entry').addEventListener('submit',async e=>{
   try{
     current=invitePattern.test(key)?await api('join',{name,invite:key,previous:prior?.invite===key?prior.token:''},null):await api('create',{name,password:$('password').value},null);
     current.name=name;store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite));
-    $('password').value='';$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('close').hidden=!current.host;
+    $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('close').hidden=!current.host;
     stopped=false;ack=0;failures=0;status('Recherche des participants…');poll();
   }catch(e){error(e.message);}finally{$('enter').disabled=false;}
 });
@@ -80,7 +179,8 @@ function createPeer(info){
   const pc=new RTCPeerConnection({iceServers:current.iceServers||[]});
   const p={id:info.id,info,pc,tile:createTile(info),stream:new MediaStream(),pending:[],queue:Promise.resolve(),out:Promise.resolve(),closed:false};
   peers.set(info.id,p);p.tile.video.srcObject=p.stream;
-  pc.ontrack=e=>{if(!p.stream.getTracks().includes(e.track))p.stream.addTrack(e.track);p.tile.video.play().catch(()=>{$('play').hidden=false;});};
+  for(const event of ['playing','pause','loadeddata','emptied'])p.tile.video.addEventListener(event,refreshPlayback);
+  pc.ontrack=e=>{if(!p.stream.getTracks().includes(e.track))p.stream.addTrack(e.track);refreshPlayback();void playPeer(p);};
   pc.onicecandidate=e=>{if(e.candidate)transmit(p,'ice',e.candidate.toJSON());};
   pc.onconnectionstatechange=()=>{const states={new:'Connexion…',connecting:'Connexion…',connected:'Connecté',disconnected:'Connexion interrompue',failed:'Connexion impossible — relais TURN peut-être nécessaire',closed:'Déconnecté'};p.tile.state.textContent=states[pc.connectionState]||pc.connectionState;};
   pc.ondatachannel=e=>{if(e.channel.label==='chat')bindChannel(p,e.channel);else e.channel.close();};
@@ -93,7 +193,7 @@ function createPeer(info){
   }
   return p;
 }
-function removePeer(id){const p=peers.get(id);if(!p)return;p.closed=true;p.pc.close();p.tile.article.remove();peers.delete(id);refreshChat();}
+function removePeer(id){const p=peers.get(id);if(!p)return;p.closed=true;p.pc.close();p.tile.article.remove();peers.delete(id);refreshChat();refreshPlayback();}
 async function handleSignal(p,s){
   if(p.closed)return;
   if(s.kind==='ice'){
@@ -130,9 +230,15 @@ async function poll(){
   }finally{polling=false;if(!stopped&&current)timer=setTimeout(poll,Math.min(8000,1000*Math.max(1,failures)));}
 }
 function syncLocal(){
-  for(const t of localStream.getTracks())localStream.removeTrack(t);
-  if(activeVideo())localStream.addTrack(activeVideo());
-  if(audio)localStream.addTrack(audio);
+  const next=activeVideo();
+  if(next!==previewTrack){
+    previewTrack=next;
+    localVideo.srcObject=next?new MediaStream([next]):null;
+    localVideo.muted=true;
+    if(next)playPreview();else updatePreviewControl();
+  }
+  if(!audio){stopMicMeter();$('resumeMeter').hidden=true;}
+  audioControl();
   $('mic').setAttribute('aria-pressed',String(!!audio));$('mic').textContent=audio?'Micro activé':'Micro désactivé';
   $('cam').setAttribute('aria-pressed',String(!!camera));$('cam').textContent=camera?'Caméra activée':'Caméra désactivée';
   $('screen').setAttribute('aria-pressed',String(!!screen));$('screen').textContent=screen?'Arrêter le partage':'Partager l’écran';
@@ -140,39 +246,42 @@ function syncLocal(){
   for(const p of peers.values())p.queue=p.queue.then(()=>attachTracks(p)).catch(()=>{p.tile.state.textContent='Média indisponible.';});
 }
 async function media(kind,button){
-  if(!current)return;const session=current;error('');button.disabled=true;
+  if(!current)return;const session=current;mediaError('');button.disabled=true;
   try{
     const old=kind==='audio'?audio:camera;
     if(old){old.stop();if(kind==='audio')audio=null;else camera=null;}
     else{
       if(!navigator.mediaDevices?.getUserMedia)throw Error('Accès au média indisponible.');
+      if(kind==='audio')prepareAudioContext();
       const stream=await navigator.mediaDevices.getUserMedia(kind==='audio'?{audio:true}:{video:{width:{ideal:640},height:{ideal:360},frameRate:{ideal:20,max:30}}});
-      const t=stream.getTracks()[0];if(current!==session){stream.getTracks().forEach(x=>x.stop());return;}
-      if(kind==='audio')audio=t;else camera=t;
+      const t=kind==='audio'?stream.getAudioTracks()[0]:stream.getVideoTracks()[0];if(current!==session){stream.getTracks().forEach(x=>x.stop());return;}
+      if(!t||t.readyState!=='live'){stream.getTracks().forEach(x=>x.stop());throw new DOMException('No live track','NotFoundError');}
+      if(kind==='audio'){audio=t;startMicMeter();}else camera=t;
       t.onended=()=>{if(kind==='audio'&&audio===t)audio=null;if(kind==='video'&&camera===t)camera=null;syncLocal();};
     }syncLocal();
-  }catch(e){error('Accès '+(kind==='audio'?'au micro':'à la caméra')+' impossible : '+e.message);}finally{button.disabled=false;}
+  }catch(e){if(current===session)mediaError(friendlyMediaError(e,kind));}finally{button.disabled=false;}
 }
 $('mic').onclick=()=>media('audio',$('mic'));$('cam').onclick=()=>media('video',$('cam'));
 $('screen').onclick=async()=>{
-  if(!current)return;const session=current;error('');$('screen').disabled=true;
+  if(!current)return;const session=current;mediaError('');$('screen').disabled=true;
   try{
     if(screen){screen.stop();screen=null;}
     else{
       if(!navigator.mediaDevices?.getDisplayMedia)throw Error('Partage d’écran non pris en charge par ce navigateur.');
       const s=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});
       if(current!==session){s.getTracks().forEach(x=>x.stop());return;}
-      screen=s.getVideoTracks()[0];const t=screen;t.onended=()=>{if(screen===t){screen=null;syncLocal();}};
+      const t=s.getVideoTracks()[0];if(!t||t.readyState!=='live'){s.getTracks().forEach(x=>x.stop());throw new DOMException('No live track','NotFoundError');}
+      screen=t;t.onended=()=>{if(screen===t){screen=null;syncLocal();}};
     }syncLocal();
-  }catch(e){error(e.message);}finally{$('screen').disabled=false;}
+  }catch(e){if(current===session)mediaError(friendlyMediaError(e,'screen'));}finally{screenControl();}
 };
-$('play').onclick=async()=>{let failed=false;for(const p of peers.values()){try{await p.tile.video.play();}catch{failed=true;}}$('play').hidden=!failed;};
+$('play').onclick=()=>{for(const p of peers.values())void playPeer(p);};
 $('copy').onclick=async()=>{if(!current)return;const link=inviteUrl(current.invite);try{await navigator.clipboard.writeText(link);status('Invitation copiée. Partagez-la uniquement avec vos invités.');}catch{window.prompt('Copiez le lien d’invitation :',link);}};
 $('chatForm').addEventListener('submit',e=>{e.preventDefault();const text=$('message').value.trim();if(!text||text.length>1000)return;let sent=0;for(const p of peers.values()){if(p.channel?.readyState==='open'&&p.channel.bufferedAmount<65536){try{p.channel.send(text);sent++;}catch{}}}if(sent){addChat('Vous',text);$('message').value='';}else error('Aucun participant connecté pour recevoir le message.');});
 function reset(clearHash){
   stopped=true;clearTimeout(timer);for(const id of peers.keys())removePeer(id);
   for(const t of [audio,camera,screen])t?.stop();audio=camera=screen=null;syncLocal();current=null;ack=0;store(null);
-  $('messages').replaceChildren();$('meeting').hidden=true;$('lobby').hidden=false;$('play').hidden=true;
+  if(audioContext){void audioContext.close().catch(()=>{});audioContext=null;}mediaError('');$('messages').replaceChildren();$('meeting').hidden=true;$('lobby').hidden=false;$('play').hidden=true;
   if(clearHash){history.replaceState(null,'',location.pathname);}$('name').focus();configureLobby();
 }
 async function leave(close=false){
