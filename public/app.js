@@ -124,8 +124,13 @@ $('entry').addEventListener('submit',async e=>{
     stopped=false;ack=0;failures=0;status('Recherche des participants…');poll();
   }catch(e){error(e.message);}finally{$('enter').disabled=false;}
 });
+function updateTileLayout(){
+  const count=peers.size;
+  $('tiles').dataset.peerCount=String(count);
+  $('tiles').classList.toggle('has-peers',count>0);
+}
 function createTile(info){
-  const article=document.createElement('article');article.className='tile';
+  const article=document.createElement('article');article.className='tile peerTile';
   const video=document.createElement('video');video.autoplay=true;video.playsInline=true;
   const label=document.createElement('div');label.className='tileLabel';
   const name=document.createElement('span');name.textContent=info.name;
@@ -162,7 +167,7 @@ function bindChannel(p,channel){
 function createPeer(info){
   const pc=new RTCPeerConnection({iceServers:current.iceServers||[]});
   const p={id:info.id,info,pc,tile:createTile(info),stream:new MediaStream(),pending:[],queue:Promise.resolve(),out:Promise.resolve(),closed:false};
-  peers.set(info.id,p);p.tile.video.srcObject=p.stream;
+  peers.set(info.id,p);updateTileLayout();p.tile.video.srcObject=p.stream;
   for(const event of ['playing','pause','loadeddata','emptied'])p.tile.video.addEventListener(event,refreshPlayback);
   pc.ontrack=e=>{if(!p.stream.getTracks().includes(e.track))p.stream.addTrack(e.track);refreshPlayback();void playPeer(p);};
   pc.onicecandidate=e=>{if(e.candidate)transmit(p,'ice',e.candidate.toJSON());};
@@ -177,7 +182,7 @@ function createPeer(info){
   }
   return p;
 }
-function removePeer(id){const p=peers.get(id);if(!p)return;p.closed=true;p.pc.close();p.tile.article.remove();peers.delete(id);refreshChat();refreshPlayback();}
+function removePeer(id){const p=peers.get(id);if(!p)return;p.closed=true;p.pc.close();p.tile.article.remove();peers.delete(id);updateTileLayout();refreshChat();refreshPlayback();}
 async function handleSignal(p,s){
   if(p.closed)return;
   if(s.kind==='ice'){
@@ -215,6 +220,8 @@ async function poll(){
 }
 function syncLocal(){
   const next=activeVideo();
+  // Mirror the local camera visually only; never mirror outgoing tracks or shared screens.
+  localVideo.classList.toggle('mirrored',Boolean(next&&next===camera&&!screen));
   if(next!==previewTrack){
     previewTrack=next;
     localVideo.srcObject=next?new MediaStream([next]):null;

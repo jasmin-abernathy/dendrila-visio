@@ -43,9 +43,6 @@ try{
   await host.locator('#name').fill('Organisateur');await host.locator('#password').fill(password);await host.locator('#enter').click();
   await visible(host,'#meeting');assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
   const invite=host.url();assert.match(invite,/#join=[a-f0-9]{64}$/);
-  await guest.goto(invite,{waitUntil:'domcontentloaded'});assert.equal(await guest.locator('#hostFields').isVisible(),false);
-  await guest.locator('#name').fill('Invité');await guest.locator('#enter').click();await visible(guest,'#meeting');
-  await Promise.all([host,guest].map(p=>p.waitForFunction(()=>document.querySelector('#tiles').children.length===2&&!document.querySelector('#send').disabled,{},{timeout:30000})));
   // Simulate a browser rejecting the initial local video playback attempt.
   await host.evaluate(()=>{
     const v=document.getElementById('localVideo'), native=v.play.bind(v);
@@ -72,6 +69,54 @@ try{
   assert.equal(await host.locator('#localVideo').evaluate(v=>v.srcObject.getAudioTracks().length),0);
   assert.equal(await host.evaluate(()=>window.localOutputConnections),0);
   assert.equal(await host.locator('#localVideo').evaluate(v=>v.muted&&!v.paused),true);
+  // Solo preview and microphone must work without any peer.
+  assert.equal(await host.locator('#tiles').getAttribute('data-peer-count'),'0');
+  assert.equal(await host.locator('#localVideo').evaluate(v=>getComputedStyle(v).transform),'matrix(-1, 0, 0, 1, 0, 0)');
+  assert.equal(await host.locator('#localTile').evaluate(v=>getComputedStyle(v).position),'relative');
+  await dimensions(host,'solo');
+  // Join/leave must change layout, not restart the local camera track.
+  await host.evaluate(()=>{window.originalLocalTrack=document.getElementById('localVideo').srcObject.getVideoTracks()[0];});
+  await guest.goto(invite,{waitUntil:'domcontentloaded'});assert.equal(await guest.locator('#hostFields').isVisible(),false);
+  await guest.locator('#name').fill('Invité');await guest.locator('#enter').click();await visible(guest,'#meeting');
+  await Promise.all([host,guest].map(p=>p.waitForFunction(()=>document.querySelector('#tiles').children.length===2&&!document.querySelector('#send').disabled,{},{timeout:30000})));
+  async function checkLayout(count,phase){
+    await host.waitForFunction(n=>document.getElementById('tiles').dataset.peerCount===String(n),count,{timeout:20000});
+    for(const width of [320,375,390,430,768,1280]){
+      await host.setViewportSize({width,height:900});
+      const g=await host.evaluate(()=>{
+        const stage=document.getElementById('tiles'),local=document.getElementById('localTile');
+        const s=stage.getBoundingClientRect(),l=local.getBoundingClientRect();
+        return {position:getComputedStyle(local).position,ratio:l.width/s.width,right:s.right-l.right,bottom:s.bottom-l.bottom,remote:[...stage.querySelectorAll('.peerTile video')].map(v=>getComputedStyle(v).transform),sameTrack:document.getElementById('localVideo').srcObject.getVideoTracks()[0]===window.originalLocalTrack,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth+1};
+      });
+      assert.equal(g.position,'absolute');assert(g.ratio<.4&&g.ratio>.1,JSON.stringify(g));
+      assert(g.right>=0&&g.right<20&&g.bottom>=0&&g.bottom<20,JSON.stringify(g));
+      assert.equal(g.remote.length,count);assert(g.remote.every(t=>t==='none'));assert(g.sameTrack);assert(!g.overflow);
+    }
+    await dimensions(host,phase);
+  }
+  await checkLayout(1,'duo');
+  // Group layout checks use additional API participants (no physical media).
+  async function roomApi(action,fields={},token){
+    const headers={'Content-Type':'application/json','Origin':origin};if(token)headers.Authorization='Bearer '+token;
+    const r=await fetch(origin+'/api',{method:'POST',headers,body:JSON.stringify({action,...fields})});
+    assert.equal(r.status,200);return r.json();
+  }
+  const key=new URLSearchParams(new URL(invite).hash.slice(1)).get('join');
+  const extra1=await roomApi('join',{name:'Troisième',invite:key});
+  await checkLayout(2,'trio');
+  const extra2=await roomApi('join',{name:'Quatrième',invite:key});
+  await checkLayout(3,'quatre');
+  await roomApi('leave',{},extra2.token);await roomApi('leave',{},extra1.token);
+  await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='1',{},{timeout:20000});
+  // A successful share uses an unmirrored local preview; the camera mirror returns afterwards.
+  if(await host.locator('#screen').isEnabled()){
+    await host.evaluate(()=>{navigator.mediaDevices.getDisplayMedia=async()=>navigator.mediaDevices.getUserMedia({video:true});});
+    await host.locator('#screen').click();
+    await host.waitForFunction(()=>document.getElementById('screen').getAttribute('aria-pressed')==='true',{},{timeout:10000});
+    assert.equal(await host.locator('#localVideo').evaluate(v=>getComputedStyle(v).transform),'none');
+    await host.locator('#screen').click();
+    assert.equal(await host.locator('#localVideo').evaluate(v=>getComputedStyle(v).transform),'matrix(-1, 0, 0, 1, 0, 0)');
+  }
   // A refused screen capture must leave other media on and show a useful message.
   if(await host.locator('#screen').isEnabled()){
     await host.evaluate(()=>{navigator.mediaDevices.getDisplayMedia=()=>Promise.reject(new DOMException('Permission denied by user','NotAllowedError'));});
@@ -87,12 +132,16 @@ try{
   await guest.locator('#message').fill('Réponse locale');await guest.locator('#send').click();
   await host.getByText('Réponse locale',{exact:false}).waitFor({timeout:30000});
   await dimensions(host,'meeting');
+  await guest.locator('#leave').click();
+  await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='0',{},{timeout:20000});
+  assert.equal(await host.locator('#localTile').evaluate(v=>getComputedStyle(v).position),'relative');
+  assert.equal(await host.locator('#localVideo').evaluate(v=>v.srcObject.getVideoTracks()[0]===window.originalLocalTrack),true);
   await host.locator('#cam').click();assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
   await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#micLevel').evaluate(el=>el.value),0);
   host.on('dialog',d=>d.accept());await host.locator('#close').click();
   await visible(host,'#lobby');await visible(guest,'#lobby');
   assert.deepEqual(errors,[]);
-  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, room closure, viewport overflow checks OK');
+  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, local-only mirror, solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{
   await browser?.close();
   if(server.exitCode===null){const exited=new Promise(r=>server.once('exit',r));try{process.kill(-server.pid,'SIGTERM');}catch{}await exited;}
