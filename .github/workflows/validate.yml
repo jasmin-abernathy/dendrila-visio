@@ -20,10 +20,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
@@ -33,7 +33,7 @@ jobs:
       - run: npm install --no-save --ignore-scripts playwright@1.57.0
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: responsive-browser-smoke
