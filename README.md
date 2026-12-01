@@ -8,20 +8,20 @@ Prototype 0.1.0-alpha.1 de visioconférence privée sur hébergement mutualisé.
 - Création réservée à un code organisateur configuré hors du webroot ; invités sans compte ; sessions individuelles et contrôle d'accès à chaque signal.
 - Connexions audio/vidéo en maillage, entrée micro/caméra coupés, activation indépendante, partage d'écran si le navigateur le permet.
 - Chat par RTCDataChannel, sans historique serveur. Aucun enregistrement automatique.
-- Signalisation par POST JSON, polling séquentiel, candidates ICE, expiration des salons après 4 h, purge opportuniste des sessions inactives après 120 s et signaux après 180 s. Fermeture par l'organisateur.
+- Signalisation par POST JSON sur la route applicative `/api` (Apache mod_rewrite), polling séquentiel, candidates ICE, expiration des salons après 4 h, purge opportuniste des sessions inactives après 120 s et signaux après 180 s. Fermeture par l'organisateur.
 - STUN/TURN configurable, aucun service tiers par défaut. Sans STUN, les connexions sur des réseaux distincts sont souvent impossibles ; même avec STUN un TURN est parfois nécessaire.
 
 ## Installation
 
 1. Cloner le dépôt dans un répertoire privé (par exemple ~/apps/dendrila-visio), définir le DocumentRoot sur son sous-répertoire public/ ou ne synchroniser que public/ vers le DocumentRoot existant. Ne jamais publier le dépôt complet, private/, .git ou les tests. Préserver la configuration ACME existante.
 2. Copier private/config.example.php vers private/config.php. Configurer l'origine HTTPS exacte, un hash de code organisateur fort obtenu avec password_hash et un secret aléatoire de 32 octets minimum pour rate_secret. Garder la configuration et la base SQLite hors de tous les DocumentRoots ; droits 600 pour les fichiers privés et 700 pour le dossier. Si public/ est copié ailleurs, configurer DENDRILA_VISIO_CONFIG dans l'environnement PHP/Apache vers le fichier privé absolu. Ne pas ajouter de secret au dépôt.
-3. Vérifier PDO SQLite, la transmission de l'en-tête Authorization et les directives Apache. Tester que private/config.php et la base sont inaccessibles via HTTP. Vérifier HTTPS/SNI, le renouvellement existant, les assets et le marqueur de version.
+3. Vérifier PDO SQLite, la transmission de l'en-tête Authorization et les directives Apache (mod_rewrite, .htaccess autorisé). Le client appelle `/api`, réécrit en interne vers `api.php` sans modifier la méthode, le contenu ni l'authentification. Un GET anonyme retourne 405 JSON et un POST poll anonyme 401 JSON. Un WAF peut toujours refuser un POST légitime : ne pas désactiver les protections générales et ne pas assimiler un refus du frontal à une validation applicative. Tester que private/config.php et la base sont inaccessibles via HTTP. Vérifier HTTPS/SNI, le renouvellement existant, les assets et le marqueur de version.
 4. Si nécessaire, configurer un STUN et un TURN de confiance dans ice_servers selon RTCPeerConnection. Aucun TURN n'est installé par cette application. Pour un déploiement public durable, préférer des identifiants TURN temporaires ; une configuration statique doit être considérée comme connue par les invités.
 5. Intégrer le site à la synchronisation Git existante avec rattrapage 15 minutes ; ne déployer que public/, préserver le runtime, les éventuels fichiers de configuration et .well-known/acme-challenge. Faire un essai à deux appareils sur réseaux distincts avant ouverture.
 
 ## Tests
 
-Exécuter python3 tests/smoke.py (lance un PHP local et teste l'API sur une base temporaire), php -l public/api.php, node --check public/app.js. La CI exécute ces vérifications et un essai Chromium automatisé avec deux navigateurs, caméra/micro simulés, chat WebRTC et contrôles de débordement à six largeurs. Les captures des écrans d'accueil et de réunion sont conservées sept jours dans les artefacts CI. Un test WebRTC avec appareils et réseaux distincts, un audit sécurité et un contrôle visuel live restent indispensables avant utilisation réelle.
+Exécuter python3 tests/smoke.py (lance un PHP local et teste l'API sur une base temporaire), php -l public/api.php, node --check public/app.js. Le serveur PHP de test utilise `tests/router.php` pour reproduire la route Apache, sans inclure ce fichier dans le webroot. La CI exécute ces vérifications et un essai Chromium automatisé avec deux navigateurs, caméra/micro simulés, chat WebRTC et contrôles de débordement à six largeurs. Les captures des écrans d'accueil et de réunion sont conservées sept jours dans les artefacts CI. Un test WebRTC avec appareils et réseaux distincts, un audit sécurité et un contrôle visuel live restent indispensables avant utilisation réelle.
 
 ## Limites alpha
 

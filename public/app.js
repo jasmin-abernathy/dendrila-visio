@@ -15,7 +15,7 @@ async function api(action,fields={},token=current?.token,keepalive=false){
   const headers={'Content-Type':'application/json'};
   if(token)headers.Authorization='Bearer '+token;
   let response;const controller=keepalive?null:new AbortController();const timeout=controller?setTimeout(()=>controller.abort(),12000):0;
-  try{response=await fetch('api.php',{method:'POST',headers,body:JSON.stringify({action,...fields}),cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',keepalive,signal:controller?.signal});}
+  try{response=await fetch('api',{method:'POST',headers,body:JSON.stringify({action,...fields}),cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',keepalive,signal:controller?.signal});}
   catch{throw new Error('Connexion au serveur impossible.');}finally{clearTimeout(timeout);}
   const data=await response.json().catch(()=>({error:'Réponse du serveur invalide.'}));
   if(!response.ok){const e=new Error(data.error||'Erreur du serveur.');e.status=response.status;throw e;}return data;

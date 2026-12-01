@@ -12,12 +12,12 @@ with tempfile.TemporaryDirectory() as d:
     ph=subprocess.check_output(['php','-r','echo password_hash($argv[1],PASSWORD_DEFAULT);',pwd],text=True)
     (p/'config.php').write_text('<?php return '+subprocess.check_output(['php','-r','echo var_export(json_decode($argv[1],true),true);',json.dumps({'origin':origin,'password_hash':ph,'rate_secret':'test-only-secret','database':str(p/'test.sqlite'),'ice_servers':[]})],text=True)+';')
     env=dict(os.environ,DENDRILA_VISIO_CONFIG=str(p/'config.php'))
-    server=subprocess.Popen(['php','-S',f'127.0.0.1:{port}','-t',str(ROOT/'public')],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    server=subprocess.Popen(['php','-S',f'127.0.0.1:{port}','-t',str(ROOT/'public'),str(ROOT/'tests/router.php')],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def call(action, expected=200, token=None, extra_headers=None, **fields):
         headers={'Content-Type':'application/json','Origin':origin}
         if token: headers['Authorization']='Bearer '+token
         if extra_headers: headers.update(extra_headers)
-        req=urllib.request.Request(origin+'/api.php',data=json.dumps(dict(action=action,**fields)).encode(),headers=headers)
+        req=urllib.request.Request(origin+'/api',data=json.dumps(dict(action=action,**fields)).encode(),headers=headers)
         try:
             with urllib.request.urlopen(req,timeout=5) as r: code=r.status; body=json.load(r)
         except urllib.error.HTTPError as e: code=e.code; body=json.load(e)
@@ -30,6 +30,11 @@ with tempfile.TemporaryDirectory() as d:
                     assert b'Dendrila Visio' in r.read(); break
             except OSError: time.sleep(.1)
         else: raise RuntimeError('PHP did not start')
+        try:
+            urllib.request.urlopen(origin+'/api',timeout=5)
+            raise AssertionError('Anonymous GET unexpectedly succeeded')
+        except urllib.error.HTTPError as e:
+            assert e.code==405 and isinstance(json.load(e),dict)
         call('create',403,name='Host',password='wrong')
         call('create',403,name='Host',password=pwd,extra_headers={'Origin':'https://other.invalid'})
         h=call('create',name='Host',password=pwd)

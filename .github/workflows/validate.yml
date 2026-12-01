@@ -29,7 +29,7 @@ jobs:
           php-version: '8.3'
           extensions: pdo_sqlite
           coverage: none
-      - run: php -l public/api.php && php -l private/config.example.php && node --check public/app.js && python3 tests/smoke.py
+      - run: php -l public/api.php && php -l tests/router.php && php -l private/config.example.php && node --check public/app.js && python3 tests/smoke.py
       - run: npm install --no-save --ignore-scripts playwright@1.57.0
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser.mjs
