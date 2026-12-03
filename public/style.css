@@ -62,3 +62,5 @@
 @media(max-width:600px){
   .tiles[data-layout-mode="grid"] .gridTile .tileLabel{font-size:.75rem;padding:.4rem .5rem}
 }
+
+.demoConsent{display:flex;gap:.65rem;align-items:center;font-weight:600;line-height:1.45}.demoConsent input{width:24px;min-height:24px;flex:none;accent-color:var(--green)}.admission{background:#fff;border:1px solid var(--line);border-radius:1rem;padding:1rem;margin:0 0 1rem}.admissionRow{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:.5rem}.admissionRow span{flex:1 1 100%;min-width:0}

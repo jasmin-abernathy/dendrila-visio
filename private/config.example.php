@@ -3,6 +3,9 @@
 // Generate password_hash with PHP password_hash($password,PASSWORD_DEFAULT).
 return [
     'origin' => 'https://visio.advarp.org',
+    // Optional isolated, fictional-only profile. Use a separate config, database
+    // named resosoin-demo.sqlite and HTTPS origin on visio-demo.* (loopback for tests).
+    'mode' => 'general',
     'password_hash' => '',
     'rate_secret' => '',
     'database' => __DIR__.'/visio.sqlite',

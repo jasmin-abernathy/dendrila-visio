@@ -5,12 +5,14 @@ on:
       - 'public/**'
       - 'private/config.example.php'
       - 'tests/**'
+      - 'tools/purge-resosoin-demo.php'
       - '.github/workflows/validate.yml'
   pull_request:
     paths:
       - 'public/**'
       - 'private/config.example.php'
       - 'tests/**'
+      - 'tools/purge-resosoin-demo.php'
       - '.github/workflows/validate.yml'
   workflow_dispatch:
 permissions:
@@ -29,10 +31,12 @@ jobs:
           php-version: '8.3'
           extensions: pdo_sqlite
           coverage: none
-      - run: php -l public/api.php && php -l tests/router.php && php -l private/config.example.php && node --check public/app.js && python3 tests/smoke.py
+      - run: php -l public/api.php && php -l tests/router.php && php -l private/config.example.php && node --check public/app.js && php -l tools/purge-resosoin-demo.php && python3 tests/smoke.py && python3 tests/resosoin_demo.py
       - run: npm install --no-save --ignore-scripts playwright@1.57.0
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser.mjs
+      - run: node tests/resosoin_browser.mjs
+        if: success() || failure()
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
