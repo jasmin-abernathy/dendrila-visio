@@ -55,6 +55,8 @@ with tempfile.TemporaryDirectory() as d:
         assert not data['waiting'] and len(data['peers'])==2
         call('signal',token=g['token'],to=h['peer'],kind='offer',payload={'type':'offer','sdp':'v=0'})
         assert len(call('poll',token=h['token'])['signals'])==1
+        call('signal',token=g['token'],to=h['peer'],kind='restart',payload={})
+        assert any(s['kind']=='restart' for s in call('poll',token=h['token'])['signals'])
         call('leave',token=g['token'])
         invite=call('invite',token=h['token'])['invite']
         g2=call('join',invite=invite,demoAcknowledged=True)

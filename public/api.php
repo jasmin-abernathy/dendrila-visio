@@ -195,10 +195,12 @@ CREATE TABLE IF NOT EXISTS demo_waiting(peer TEXT PRIMARY KEY REFERENCES peers(i
             $dst=keyfield($a,'to',32); $kind=field($a,'kind',12); $payload=$a['payload']??null;
             if ($dst===$id || !row($db,'SELECT id FROM peers WHERE id=? AND room=?',[$dst,$room])) reject(404,'Participant absent.');
             if ($demo && row($db,'SELECT peer FROM demo_waiting WHERE peer=?',[$dst])) reject(403,'Admission nécessaire.');
-            if (!is_array($payload) || !in_array($kind,['offer','answer','ice'],true)) reject(400,'Signal invalide.');
+            if (!is_array($payload) || !in_array($kind,$demo?['offer','answer','ice','restart']:['offer','answer','ice'],true)) reject(400,'Signal invalide.');
             if ($kind==='offer' || $kind==='answer') {
                 if (($payload['type']??null)!==$kind || !is_string($payload['sdp']??null) || strlen($payload['sdp'])>60000) reject(400,'Description invalide.');
                 $payload=['type'=>$kind,'sdp'=>$payload['sdp']];
+            } elseif ($kind==='restart') {
+                $payload=[];
             } else {
                 if (!is_string($payload['candidate']??null) || strlen($payload['candidate'])>4096) reject(400,'Candidat invalide.');
                 $payload=array_intersect_key($payload,array_flip(['candidate','sdpMid','sdpMLineIndex','usernameFragment']));
