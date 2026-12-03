@@ -200,7 +200,11 @@ try{
   await guest.waitForFunction(()=>{const v=[...document.querySelectorAll('#tiles video')].find(v=>v.id!=='localVideo');return v&&v.videoWidth>0;},{},{timeout:30000});
   await host.locator('#message').fill('Bonjour depuis WebRTC');await host.locator('#send').click();
   await guest.getByText('Bonjour depuis WebRTC',{exact:false}).waitFor({timeout:30000});
-  await guest.locator('#message').fill('Réponse locale');await guest.locator('#send').click();
+  await guest.locator('#message').fill('Réponse locale');
+  try{await guest.locator('#send').click();}catch(e){
+    console.error('Guest chat state at failure:',await guest.evaluate(()=>[...peers.values()].map(p=>({pc:p.pc.connectionState,ice:p.pc.iceConnectionState,channel:p.channel?.readyState||'absent'}))));
+    throw e;
+  }
   await host.getByText('Réponse locale',{exact:false}).waitFor({timeout:30000});
   await dimensions(host,'meeting');
   await guest.locator('#leave').click();

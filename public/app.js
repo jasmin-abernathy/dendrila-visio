@@ -317,7 +317,7 @@ function addChat(name,message){
 function refreshChat(){ $('send').disabled=![...peers.values()].some(p=>p.channel?.readyState==='open'); }
 function bindChannel(p,channel){
   p.channel=channel;channel.onopen=refreshChat;channel.onclose=refreshChat;
-  channel.onmessage=e=>{if(typeof e.data==='string'&&e.data.length<=1000)addChat(p.info.name,e.data);};refreshChat();
+  channel.onmessage=e=>{refreshChat();if(typeof e.data==='string'&&e.data.length<=1000)addChat(p.info.name,e.data);};refreshChat();
 }
 // Only the deterministic offerer creates a restart offer. Bounded retries,
  // no simultaneous offers, no new tracks. A remote answerer can request recovery.
@@ -405,6 +405,7 @@ async function poll(){
       if(current!==session||stopped)return;
       ack=Math.max(ack,s.id);
     }
+    if(!demoMode)refreshChat();
     failures=0;status(current.waiting?'En attente de l’admission par le praticien fictif':data.peers.length+(demoMode?' / 2':' / 4')+' participants · '+(peers.size?'Salon ouvert':'En attente d’un invité'));
   }catch(e){
     if(current!==session||stopped)return;
