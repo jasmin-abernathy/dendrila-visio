@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
-<link rel="stylesheet" href="style.css?v=0.1.0-a8">
-<script src="app.js?v=0.1.0-a8" defer></script>
+<link rel="stylesheet" href="style.css?v=0.1.0-demo1">
+<script src="app.js?v=0.1.0-demo1" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -17,10 +17,12 @@
   <p class="eyebrow">Un espace de rencontre indépendant</p>
   <h1 id="welcome">Votre réunion, simplement.</h1>
   <p id="intro">Créez un salon privé ou rejoignez une invitation. Aucun compte n’est nécessaire pour les invités. Quatre personnes maximum.</p>
+  <p id="demoNotice" class="notice" hidden><strong>Démonstration exclusivement fictive.</strong> Pas de consultation réelle, de nom de patient ni de document médical. Cette instance n’est pas validée HDS.</p>
   <form id="entry">
     <label for="name">Prénom ou pseudonyme</label><input id="name" maxlength="60" autocomplete="nickname" required>
     <div id="hostFields"><label for="password">Code organisateur</label><input id="password" type="password" autocomplete="current-password"></div>
-    <button id="enter" class="primary" type="submit">Créer une réunion</button>
+    <label id="demoConsent" class="demoConsent" hidden><input id="acknowledgeDemo" type="checkbox"> Je confirme que ce test est fictif et ne contient aucune donnée de santé.</label>
+    <button id="enter" class="primary" type="submit" disabled>Créer une réunion</button>
     <p class="muted">Vous entrez avec micro et caméra coupés. Activez-les dans le salon.</p>
   </form>
   <details id="joinManual"><summary>J’ai reçu une invitation</summary><form id="joinForm"><label for="joinLink">Lien d’invitation</label><input id="joinLink" type="text" autocomplete="off" required placeholder="https://…"><button type="submit">Ouvrir l’invitation</button></form></details>
@@ -28,6 +30,8 @@
 </section>
 <section id="meeting" hidden>
   <div class="meetingHead"><div><p class="eyebrow">Salon privé</p><h1>Réunion en cours</h1><p id="connection" role="status">Connexion…</p><p id="speakerInfo" class="muted" hidden>Au premier plan : <strong id="speakerName"></strong> · sélection automatique</p></div><div><button id="copy" type="button">Copier l’invitation</button><button id="close" class="danger" type="button" hidden>Fermer le salon</button></div></div>
+  <p id="waitingNotice" class="notice" role="status" hidden>Vous êtes en salle d’attente. Aucun flux audio ou vidéo n’est transmis avant votre admission.</p>
+  <section id="admission" class="admission" hidden aria-label="Salle d’attente"><h2>Une personne attend</h2><div id="pendingGuests"></div></section>
   <div id="tiles" class="tiles" data-peer-count="0" data-layout-mode="grid"><article id="localTile" class="tile localTile featured"><video id="localVideo" autoplay muted playsinline></video><button id="playLocal" type="button" class="previewPlay" aria-label="Afficher mon retour caméra" hidden>Afficher</button><div class="tileLabel"><span id="localName" class="tileName">Vous</span><span class="miniName" aria-hidden="true">Vous</span><span id="localState" class="tileState">Micro et caméra coupés</span></div></article></div>
   <div class="toolbar" aria-label="Contrôles de réunion">
     <button id="mic" aria-pressed="false" type="button">Micro désactivé</button>

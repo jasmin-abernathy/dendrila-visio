@@ -73,6 +73,19 @@ try {
     try { $a=json_decode($raw,true,32,JSON_THROW_ON_ERROR); } catch (JsonException) { reject(400,'JSON invalide.'); }
     if (!is_array($a)) reject(400,'Requête invalide.');
     $action=field($a,'action',24);
+    $mode=$config['mode']??'general';
+    if (!in_array($mode,['general','resosoin-demo'],true)) reject(503,'Mode non autorisé.');
+    $demo=$mode==='resosoin-demo';
+    if ($demo) {
+        $configuredOrigin=parse_url($config['origin']??'');
+        $demoHost=$configuredOrigin['host']??'';
+        $loopback=($configuredOrigin['scheme']??'')==='http' && in_array($demoHost,['localhost','127.0.0.1'],true);
+        if ((!$loopback && (($configuredOrigin['scheme']??'')!=='https' || !str_starts_with($demoHost,'visio-demo.'))) ||
+            basename($config['database'])!=='resosoin-demo.sqlite') reject(503,'Instance de démonstration isolée requise.');
+        // Demo may never use the live health or advarP database; aliases only, no patient records.
+    }
+    if ($action==='profile') respond(200,['mode'=>$mode,'maxParticipants'=>$demo?2:4]);
+
     umask(0077);
     $db=new PDO('sqlite:'.$config['database'],null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
     $db->exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;');
@@ -82,12 +95,25 @@ CREATE INDEX IF NOT EXISTS peers_room ON peers(room);
 CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY AUTOINCREMENT,src TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,dst TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,kind TEXT NOT NULL,payload TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS signals_dst ON signals(dst,id);
 CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NULL,n INTEGER NOT NULL);");
+    if ($demo) {
+        $db->exec("PRAGMA secure_delete=ON;
+CREATE TABLE IF NOT EXISTS demo_tickets(room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS demo_waiting(peer TEXT PRIMARY KEY REFERENCES peers(id) ON DELETE CASCADE);");
+    }
     $now=time();
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
     stmt($db,'DELETE FROM rooms WHERE expires<=?',[$now]);
     stmt($db,'DELETE FROM peers WHERE seen<?',[$now-120]);
     stmt($db,'DELETE FROM signals WHERE created<?',[$now-180]);
     stmt($db,'DELETE FROM attempts WHERE until<=?',[$now]);
+    if ($demo) {
+        stmt($db,'DELETE FROM demo_tickets WHERE expires<=?',[$now]);
+        $db->exec('DELETE FROM rooms WHERE NOT EXISTS (SELECT 1 FROM peers WHERE room=rooms.id AND host=1)');
+    }
+    if ($demo) {
+        $db->exec('COMMIT'); $tx=false;
+        $db->exec('BEGIN IMMEDIATE'); $tx=true;
+    }
     if ($action==='create') {
         // Count all creation attempts, committing before password verification.
         $bucket=hash_hmac('sha256',$_SERVER['REMOTE_ADDR']??'unknown',$config['rate_secret']);
@@ -97,16 +123,31 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $db->exec('COMMIT'); $tx=false;
         $password=field($a,'password',256);
         if (!password_verify($password,$config['password_hash'])) reject(403,'Code organisateur incorrect.');
-        $name=namefield($a);
+        if ($demo && ($a['demoAcknowledged']??false)!==true) reject(400,'Confirmez le mode fictif.');
+        $name=$demo?'Praticien fictif':namefield($a);
         $db->exec('BEGIN IMMEDIATE'); $tx=true;
         if ((int)$db->query('SELECT COUNT(*) FROM rooms')->fetchColumn()>=100) reject(503,'Capacité de salons atteinte.');
-        $room=bin2hex(random_bytes(16)); $invite=secret(); $expires=$now+14400;
+        $room=bin2hex(random_bytes(16)); $invite=secret(); $expires=$now+($demo?1800:14400);
         stmt($db,'INSERT INTO rooms(id,invite,expires) VALUES(?,?,?)',[$room,digest($invite),$expires]);
-        $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires,'iceServers'=>$config['ice_servers']??[]];
+        if ($demo) stmt($db,'INSERT INTO demo_tickets(room,expires) VALUES(?,?)',[$room,$now+600]);
+        $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires,'iceServers'=>$config['ice_servers']??[],'demo'=>$demo,'waiting'=>false];
     } elseif ($action==='join') {
-        $invite=keyfield($a,'invite'); $name=namefield($a);
+        $invite=keyfield($a,'invite');
+        if ($demo && ($a['demoAcknowledged']??false)!==true) reject(400,'Confirmez le mode fictif.');
+        $name=$demo?'Patient fictif':namefield($a);
         $r=row($db,'SELECT id,expires FROM rooms WHERE invite=? AND expires>?',[digest($invite),$now]);
         if (!$r) reject(404,'Invitation invalide ou expirée.');
+        if ($demo) {
+            if (!row($db,'SELECT room FROM demo_tickets WHERE room=? AND expires>?',[$r['id'],$now])) reject(404,'Invitation invalide ou expirée.');
+            if ((int)stmt($db,'SELECT COUNT(*) FROM peers WHERE room=?',[$r['id']])->fetchColumn()>=2) reject(409,'Salle complète.');
+            // Consume atomically. No invitation or peer identity is reusable to bypass admission.
+            stmt($db,'DELETE FROM demo_tickets WHERE room=?',[$r['id']]);
+            stmt($db,'UPDATE rooms SET invite=? WHERE id=?',[digest(secret()),$r['id']]);
+            $result=addPeer($db,$r['id'],$name,0,$now)+['expires'=>(int)$r['expires'],'iceServers'=>[],'demo'=>true,'waiting'=>true];
+            stmt($db,'INSERT INTO demo_waiting(peer) VALUES(?)',[$result['peer']]);
+            $db->exec('COMMIT'); $tx=false;
+            respond(200,$result);
+        }
         // Bound to the old authenticated peer in this room, never to a user-supplied ID.
         $previous=field($a,'previous',64);
         $old=false;
@@ -120,18 +161,40 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $p=authenticate($db,$now);
         $id=$p['id']; $room=$p['room'];
         stmt($db,'UPDATE peers SET seen=? WHERE id=?',[$now,$id]);
-        if ($action==='poll') {
+        $waiting=$demo && (bool)row($db,'SELECT peer FROM demo_waiting WHERE peer=?',[$id]);
+        if ($waiting && !in_array($action,['poll','leave'],true)) reject(403,'Admission nécessaire.');
+        if ($demo && $action==='invite') {
+            if (!(int)$p['host']) reject(403,'Action réservée au praticien fictif.');
+            if ((int)stmt($db,'SELECT COUNT(*) FROM peers WHERE room=?',[$room])->fetchColumn()>=2) reject(409,'Un invité est déjà présent.');
+            $invite=secret();
+            stmt($db,'UPDATE rooms SET invite=? WHERE id=?',[digest($invite),$room]);
+            stmt($db,'INSERT INTO demo_tickets(room,expires) VALUES(?,?) ON CONFLICT(room) DO UPDATE SET expires=excluded.expires',[$room,min($now+600,(int)$p['expires'])]);
+            $result=['invite'=>$invite];
+        } elseif ($demo && in_array($action,['admit','reject'],true)) {
+            if (!(int)$p['host']) reject(403,'Action réservée au praticien fictif.');
+            $target=keyfield($a,'peer',32);
+            if (!row($db,'SELECT p.id FROM peers p JOIN demo_waiting w ON w.peer=p.id WHERE p.id=? AND p.room=? AND p.host=0',[$target,$room])) reject(404,'Invité absent.');
+            if ($action==='admit') stmt($db,'DELETE FROM demo_waiting WHERE peer=?',[$target]);
+            else stmt($db,'DELETE FROM peers WHERE id=?',[$target]);
+            $result=['ok'=>true];
+        } elseif ($action==='poll') {
             $ack=$a['ack']??0;
             if (!is_int($ack) || $ack<0) reject(400,'Curseur invalide.');
             stmt($db,'DELETE FROM signals WHERE dst=? AND id<=?',[$id,$ack]);
-            $peers=stmt($db,'SELECT id,name,host FROM peers WHERE room=? ORDER BY id',[$room])->fetchAll(PDO::FETCH_ASSOC);
-            $signals=stmt($db,'SELECT id,src,kind,payload FROM signals WHERE dst=? ORDER BY id LIMIT 100',[$id])->fetchAll(PDO::FETCH_ASSOC);
+            $peers=$waiting?[]:stmt($db,$demo?'SELECT id,name,host FROM peers WHERE room=? AND id NOT IN (SELECT peer FROM demo_waiting) ORDER BY id':'SELECT id,name,host FROM peers WHERE room=? ORDER BY id',[$room])->fetchAll(PDO::FETCH_ASSOC);
+            $signals=$waiting?[]:stmt($db,'SELECT id,src,kind,payload FROM signals WHERE dst=? ORDER BY id LIMIT 100',[$id])->fetchAll(PDO::FETCH_ASSOC);
             foreach ($signals as &$s) { $s['id']=(int)$s['id']; $s['payload']=json_decode($s['payload'],true,16,JSON_THROW_ON_ERROR); }
             unset($s);
             $result=['peers'=>$peers,'signals'=>$signals,'expires'=>(int)$p['expires']];
+            if ($demo) {
+                $result['waiting']=$waiting;
+                $result['iceServers']=$waiting?[]:($config['ice_servers']??[]);
+                $result['pending']=(int)$p['host']?stmt($db,'SELECT p.id,p.name FROM peers p JOIN demo_waiting w ON w.peer=p.id WHERE p.room=?',[$room])->fetchAll(PDO::FETCH_ASSOC):[];
+            }
         } elseif ($action==='signal') {
             $dst=keyfield($a,'to',32); $kind=field($a,'kind',12); $payload=$a['payload']??null;
             if ($dst===$id || !row($db,'SELECT id FROM peers WHERE id=? AND room=?',[$dst,$room])) reject(404,'Participant absent.');
+            if ($demo && row($db,'SELECT peer FROM demo_waiting WHERE peer=?',[$dst])) reject(403,'Admission nécessaire.');
             if (!is_array($payload) || !in_array($kind,['offer','answer','ice'],true)) reject(400,'Signal invalide.');
             if ($kind==='offer' || $kind==='answer') {
                 if (($payload['type']??null)!==$kind || !is_string($payload['sdp']??null) || strlen($payload['sdp'])>60000) reject(400,'Description invalide.');
@@ -144,7 +207,9 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             stmt($db,'INSERT INTO signals(src,dst,kind,payload,created) VALUES(?,?,?,?,?)',[$id,$dst,$kind,json_encode($payload,JSON_THROW_ON_ERROR),$now]);
             $result=['ok'=>true];
         } elseif ($action==='leave') {
-            stmt($db,'DELETE FROM peers WHERE id=?',[$id]); $result=['ok'=>true];
+            if ($demo && (int)$p['host']) stmt($db,'DELETE FROM rooms WHERE id=?',[$room]);
+            else stmt($db,'DELETE FROM peers WHERE id=?',[$id]);
+            $result=['ok'=>true];
         } elseif ($action==='close') {
             if (!(int)$p['host']) reject(403,'Action réservée à l’organisateur.');
             stmt($db,'DELETE FROM rooms WHERE id=?',[$room]); $result=['ok'=>true];

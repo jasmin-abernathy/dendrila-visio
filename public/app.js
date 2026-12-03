@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 const invitePattern=/^[a-f0-9]{64}$/;
 let current=null, peers=new Map(), ack=0, polling=false, stopped=true, timer=0, failures=0;
 let audio=null, camera=null, screen=null;
+let demoMode=false,profileReady=false,pendingKey='';
 const localVideo=$('localVideo');
 localVideo.muted=true;localVideo.defaultMuted=true;localVideo.playsInline=true;
 let previewTrack=null, audioContext=null, micSource=null, analyser=null, meterTimer=0;
@@ -12,8 +13,8 @@ const SPEECH_RMS=0.008, SPEECH_CONFIRM_MS=450, SPEAKER_HOLD_MS=1200, SPEAKER_DOM
 function mediaError(message){$('mediaError').textContent=message||'';$('mediaError').hidden=!message;}
 function screenAvailable(){return typeof navigator.mediaDevices?.getDisplayMedia==='function';}
 function screenControl(){
-  $('screen').disabled=!screenAvailable();
-  $('screenHint').hidden=screenAvailable();
+  $('screen').disabled=demoMode||!screenAvailable();
+  $('screenHint').hidden=demoMode||screenAvailable();
 }
 screenControl();
 function updatePreviewControl(){
@@ -110,22 +111,67 @@ function configureLobby(){
   const guest=invitePattern.test(invitation());
   $('hostFields').hidden=guest;$('password').required=!guest;$('joinManual').hidden=guest;
   $('welcome').textContent=guest?'Vous êtes invité à une réunion.':'Votre réunion, simplement.';
-  $('enter').textContent=guest?'Rejoindre le salon':'Créer une réunion';
+  $('enter').textContent=demoMode?(guest?'Entrer en salle d’attente':'Créer une consultation fictive'):(guest?'Rejoindre le salon':'Créer une réunion');
+  if(demoMode){$('name').value=guest?'Patient fictif':'Praticien fictif';$('welcome').textContent=guest?'Consultation fictive — invitation':'RésoSoin — démonstration';}
 }
 configureLobby();
+$('enter').disabled=true;
+async function loadProfile(){
+  try{
+    const p=await api('profile',{},null);
+    if(!['general','resosoin-demo'].includes(p.mode))throw Error('Profil inconnu.');
+    demoMode=p.mode==='resosoin-demo';profileReady=true;
+    $('demoNotice').hidden=!demoMode;$('demoConsent').hidden=!demoMode;$('acknowledgeDemo').required=demoMode;
+    $('name').readOnly=demoMode;
+    if(demoMode){$('intro').textContent='Test à deux personnes avec des identités fictives. Ne transmettez aucune information de santé.';store(null);}
+    configureLobby();$('enter').disabled=false;
+  }catch{error('Impossible de vérifier le mode du service. Rechargez la page.');}
+}
+void loadProfile();
+function updateDemoWaiting(data){
+  if(!demoMode||!current)return;
+  current.waiting=Boolean(data.waiting);
+  if(!current.waiting&&Array.isArray(data.iceServers))current.iceServers=data.iceServers;
+  $('waitingNotice').hidden=!current.waiting;
+  $('tiles').hidden=current.waiting;
+  $('mic').hidden=current.waiting;$('cam').hidden=current.waiting;
+  document.querySelector('.micCheck').hidden=current.waiting;
+  $('screen').hidden=true;document.querySelector('.chat').hidden=true;
+  $('copy').hidden=!current.host;
+  const list=data.pending||[],key=list.map(p=>p.id).join(',');
+  $('admission').hidden=!current.host||!list.length;
+  if(key!==pendingKey){
+    pendingKey=key;$('pendingGuests').replaceChildren();
+    for(const p of list){
+      const row=document.createElement('div');row.className='admissionRow';
+      const label=document.createElement('span');label.textContent='Patient fictif en attente';row.append(label);
+      for(const [action,title] of [['admit','Admettre'],['reject','Refuser']]){
+        const button=document.createElement('button');button.type='button';button.textContent=title;
+        button.onclick=async()=>{if(!current?.host)return;button.disabled=true;try{await api(action,{peer:p.id});}catch(e){error(e.message);}finally{button.disabled=false;}};
+        row.append(button);
+      }
+      $('pendingGuests').append(row);
+    }
+  }
+}
 $('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key;configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
 window.addEventListener('hashchange',()=>{if(!current)configureLobby();});
 $('entry').addEventListener('submit',async e=>{
   e.preventDefault();error('');
+  if(!profileReady)return;
+  if(demoMode&&!$('acknowledgeDemo').checked){error('Confirmez que cette consultation est fictive.');return;}
   if(!window.isSecureContext||!window.RTCPeerConnection){error('Un navigateur compatible WebRTC et HTTPS est requis.');return;}
   $('enter').disabled=true;
   // Start the local analysis context during a user gesture, including for listeners with mic off.
   prepareAudioContext();
   const name=$('name').value.trim(),key=invitation(),prior=stored();
   try{
-    current=invitePattern.test(key)?await api('join',{name,invite:key,previous:prior?.invite===key?prior.token:''},null):await api('create',{name,password:$('password').value},null);
-    current.name=name;store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite));
+    current=invitePattern.test(key)?await api('join',{name,invite:key,previous:demoMode?'':prior?.invite===key?prior.token:'',demoAcknowledged:demoMode},null):await api('create',{name,password:$('password').value,demoAcknowledged:demoMode},null);
+    current.name=name;
+    if(demoMode){store(null);history.replaceState(null,'',location.pathname);}
+    else{store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite));}
     $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('close').hidden=!current.host;
+    if(demoMode)updateDemoWaiting(current);
     stopped=false;ack=0;failures=0;updateTileLayout();startSpeakerTracking();status('Recherche des participants…');poll();
   }catch(e){error(e.message);}finally{$('enter').disabled=false;}
 });
@@ -274,11 +320,11 @@ function createPeer(info){
   pc.ontrack=e=>{if(p.closed)return;if(!p.stream.getTracks().includes(e.track))p.stream.addTrack(e.track);if(e.track.kind==='audio')ensurePeerAnalysis(p);refreshPlayback();void playPeer(p);};
   pc.onicecandidate=e=>{if(e.candidate)transmit(p,'ice',e.candidate.toJSON());};
   pc.onconnectionstatechange=()=>{const states={new:'Connexion…',connecting:'Connexion…',connected:'Connecté',disconnected:'Connexion interrompue',failed:'Connexion impossible — relais TURN peut-être nécessaire',closed:'Déconnecté'};p.tile.state.textContent=states[pc.connectionState]||pc.connectionState;};
-  pc.ondatachannel=e=>{if(e.channel.label==='chat')bindChannel(p,e.channel);else e.channel.close();};
+  pc.ondatachannel=e=>{if(!demoMode&&e.channel.label==='chat')bindChannel(p,e.channel);else e.channel.close();};
   if(current.peer<info.id){
     p.queue=p.queue.then(async()=>{
       pc.addTransceiver('audio',{direction:'sendrecv'});pc.addTransceiver('video',{direction:'sendrecv'});
-      await attachTracks(p);bindChannel(p,pc.createDataChannel('chat'));
+      await attachTracks(p);if(!demoMode)bindChannel(p,pc.createDataChannel('chat'));
       await pc.setLocalDescription(await pc.createOffer());await transmit(p,'offer',pc.localDescription.toJSON());
     }).catch(e=>{p.tile.state.textContent='Impossible de préparer la connexion.';});
   }
@@ -304,6 +350,7 @@ async function poll(){
   if(stopped||polling||!current)return;polling=true;const session=current;
   try{
     const data=await api('poll',{ack},session.token);if(stopped||current!==session)return;
+    if(demoMode)updateDemoWaiting(data);
     const ids=new Set(data.peers.filter(p=>p.id!==current.peer).map(p=>p.id));
     for(const id of peers.keys())if(!ids.has(id))removePeer(id);
     for(const info of data.peers)if(info.id!==current.peer&&!peers.has(info.id))createPeer(info);
@@ -313,7 +360,7 @@ async function poll(){
       if(current!==session||stopped)return;
       ack=Math.max(ack,s.id);
     }
-    failures=0;status(data.peers.length+' / 4 participants · '+(peers.size?'Salon ouvert':'En attente d’un invité'));
+    failures=0;status(current.waiting?'En attente de l’admission par le praticien fictif':data.peers.length+(demoMode?' / 2':' / 4')+' participants · '+(peers.size?'Salon ouvert':'En attente d’un invité'));
   }catch(e){
     if(current!==session||stopped)return;
     if(e.status===401){error(e.message);reset(true);return;}
@@ -338,7 +385,7 @@ function syncLocal(){
   for(const p of peers.values())p.queue=p.queue.then(()=>attachTracks(p)).catch(()=>{p.tile.state.textContent='Média indisponible.';});
 }
 async function media(kind,button){
-  if(!current)return;const session=current;mediaError('');button.disabled=true;
+  if(!current||current.waiting)return;const session=current;mediaError('');button.disabled=true;
   try{
     const old=kind==='audio'?audio:camera;
     if(old){old.stop();if(kind==='audio')audio=null;else camera=null;}
@@ -355,7 +402,7 @@ async function media(kind,button){
 }
 $('mic').onclick=()=>media('audio',$('mic'));$('cam').onclick=()=>media('video',$('cam'));
 $('screen').onclick=async()=>{
-  if(!current)return;const session=current;mediaError('');$('screen').disabled=true;
+  if(!current||demoMode)return;const session=current;mediaError('');$('screen').disabled=true;
   try{
     if(screen){screen.stop();screen=null;}
     else{
@@ -368,12 +415,21 @@ $('screen').onclick=async()=>{
   }catch(e){if(current===session)mediaError(friendlyMediaError(e,'screen'));}finally{screenControl();}
 };
 $('play').onclick=()=>{prepareAudioContext();for(const p of peers.values())void playPeer(p);};
-$('copy').onclick=async()=>{if(!current)return;const link=inviteUrl(current.invite);try{await navigator.clipboard.writeText(link);status('Invitation copiée. Partagez-la uniquement avec vos invités.');}catch{window.prompt('Copiez le lien d’invitation :',link);}};
-$('chatForm').addEventListener('submit',e=>{e.preventDefault();const text=$('message').value.trim();if(!text||text.length>1000)return;let sent=0;for(const p of peers.values()){if(p.channel?.readyState==='open'&&p.channel.bufferedAmount<65536){try{p.channel.send(text);sent++;}catch{}}}if(sent){addChat('Vous',text);$('message').value='';}else error('Aucun participant connecté pour recevoir le message.');});
+$('copy').onclick=async()=>{
+  if(!current)return;const button=$('copy');button.disabled=true;
+  try{
+    if(demoMode){if(!current.host)return;const ticket=await api('invite');current.invite=ticket.invite;}
+    const link=inviteUrl(current.invite);
+    try{await navigator.clipboard.writeText(link);status(demoMode?'Invitation unique copiée (10 min maximum).':'Invitation copiée. Partagez-la uniquement avec vos invités.');}
+    catch{window.prompt('Copiez le lien d’invitation :',link);}
+  }catch(e){error(e.message);}finally{button.disabled=false;}
+};
+$('chatForm').addEventListener('submit',e=>{e.preventDefault();if(demoMode)return;const text=$('message').value.trim();if(!text||text.length>1000)return;let sent=0;for(const p of peers.values()){if(p.channel?.readyState==='open'&&p.channel.bufferedAmount<65536){try{p.channel.send(text);sent++;}catch{}}}if(sent){addChat('Vous',text);$('message').value='';}else error('Aucun participant connecté pour recevoir le message.');});
 function reset(clearHash){
   stopped=true;clearTimeout(timer);stopSpeakerTracking();for(const id of peers.keys())removePeer(id);
   for(const t of [audio,camera,screen])t?.stop();audio=camera=screen=null;syncLocal();current=null;ack=0;store(null);updateTileLayout();
   if(audioContext){void audioContext.close().catch(()=>{});audioContext=null;}mediaError('');$('messages').replaceChildren();$('meeting').hidden=true;$('lobby').hidden=false;$('play').hidden=true;
+  if(demoMode){clearHash=true;$('waitingNotice').hidden=true;$('admission').hidden=true;$('pendingGuests').replaceChildren();pendingKey='';$('acknowledgeDemo').checked=false;}
   if(clearHash){history.replaceState(null,'',location.pathname);}$('name').focus();configureLobby();
 }
 async function leave(close=false){
