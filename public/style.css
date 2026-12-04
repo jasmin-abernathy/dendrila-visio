@@ -107,3 +107,7 @@
 @media(max-width:600px){
   .tiles.has-peers.large-group,.tiles.has-peers.large-group[data-layout-mode="grid"]{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+/* Camera and microphone states: red when off, green when on. */
+#mic[aria-pressed=false],#cam[aria-pressed=false]{background:#fbe2e2;border-color:#b96060;color:#8e2929}
+#mic[aria-pressed=false]:hover:not(:disabled),#cam[aria-pressed=false]:hover:not(:disabled){background:#f6d2d2}

@@ -10,6 +10,7 @@ let featuredId='local', candidateId=null, candidateSince=0, lastSpeakerSwitch=0,
 let layoutMode='grid', silenceSince=null;
 let handQueue=[], handPending=false, handEpoch=0;
 let videoHealthTimer=0;
+const VIDEO_REPAIR_DELAY=3000, VIDEO_REPAIR_INTERVAL=5000, VIDEO_REPAIR_MAX=2;
 const SPEECH_RMS=0.008, SPEECH_CONFIRM_MS=450, SPEAKER_HOLD_MS=1200, SPEAKER_DOMINANCE=1.35, SILENCE_GRID_MS=1500;
 function mediaError(message){$('mediaError').textContent=message||'';$('mediaError').hidden=!message;}
 function screenAvailable(){return typeof navigator.mediaDevices?.getDisplayMedia==='function';}
@@ -429,9 +430,30 @@ function bindRemoteTrack(p,track,force=false){
   void playElement(player);
 }
 function repairRemoteVideo(p){
-  if(p.closed)return;
+  if(p.closed)return false;
   const track=p.stream.getVideoTracks().find(t=>t.readyState==='live');
-  if(track)bindRemoteTrack(p,track,true);
+  if(!track)return false;
+  bindRemoteTrack(p,track,true);return true;
+}
+// Retry the same local repair as the manual button, even if a blank reader
+// has no advancing decoder counter. Bound retries within each failure episode.
+function recoverVideo(p,health,previous,now=performance.now()){
+  const player=p.tile.video;
+  const track=p.stream.getVideoTracks().find(t=>t.readyState==='live');
+  const decodedAdvances=previous?.decoded!=null&&health.decoded!=null&&health.decoded>previous.decoded;
+  const renderedAdvances=previous?.rendered!=null&&health.rendered!=null&&health.rendered>previous.rendered;
+  const expected=track&&p.pc.connectionState==='connected'&&p.remoteMedia?.video!==false&&(p.remoteMedia?.video===true||!track.muted||decodedAdvances);
+  const missing=!player.videoWidth||!player.srcObject?.getVideoTracks().includes(track)||player.readyState<2||player.paused;
+  const frozen=decodedAdvances&&health.rendered!=null&&!renderedAdvances;
+  if(!expected||(!missing&&!frozen)){p.videoStallSince=null;p.videoRepairAttempts=0;p.videoLastRepair=null;return;}
+  if(document.hidden)return;
+  p.videoStallSince??=now;
+  if(now-p.videoStallSince<VIDEO_REPAIR_DELAY)return;
+  if((p.videoRepairAttempts||0)>=VIDEO_REPAIR_MAX)return;
+  if(p.videoLastRepair!=null&&now-p.videoLastRepair<VIDEO_REPAIR_INTERVAL)return;
+  if(repairRemoteVideo(p)){
+    p.videoLastRepair=now;p.videoRepairAttempts=(p.videoRepairAttempts||0)+1;
+  }
 }
 function videoReport(){
   const show=n=>n===null||n===undefined?'n.d.':String(n);
@@ -456,13 +478,7 @@ async function inspectVideo(p){
     const player=p.tile.video,previous=p.health;
     const health={sent:metric(report,'outbound-rtp','framesEncoded'),received:metric(report,'inbound-rtp','bytesReceived'),decoded:metric(report,'inbound-rtp','framesDecoded'),rendered:player.getVideoPlaybackQuality?.().totalVideoFrames??null,route:candidateKind(report)};
     p.health=health;
-    const decodedAdvances=previous?.decoded!=null&&health.decoded!=null&&health.decoded>previous.decoded;
-    const renderedAdvances=previous?.rendered!=null&&health.rendered!=null&&health.rendered>previous.rendered;
-    if(renderedAdvances&&player.videoWidth>0)p.videoRepaired=false;
-    const stalled=decodedAdvances&&(!player.videoWidth||(health.rendered!=null&&!renderedAdvances));
-    if(stalled&&!p.videoRepaired&&!document.hidden){
-      p.videoRepaired=true;repairRemoteVideo(p);
-    }
+    recoverVideo(p,health,previous);
     if(p.pc.connectionState==='connected'){
       const label=p.remoteMedia?.video===false?'Caméra coupée':
         (p.remoteMedia?.video===true&&!player.videoWidth?'Image en attente':'Connecté');
@@ -477,7 +493,7 @@ function startVideoHealth(){
 }
 function stopVideoHealth(){clearInterval(videoHealthTimer);videoHealthTimer=0;$('videoReport').textContent='Aucun autre participant connecté.';$('videoHelp').open=false;}
 $('repairVideo').onclick=()=>{
-  for(const p of peers.values()){repairRemoteVideo(p);void inspectVideo(p);}
+  for(const p of peers.values()){p.videoRepairAttempts=0;p.videoStallSince=null;p.videoLastRepair=null;repairRemoteVideo(p);void inspectVideo(p);}
   resumeRemoteMedia();
 };
 function createPeer(info){

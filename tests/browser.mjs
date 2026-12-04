@@ -42,6 +42,16 @@ try{
   await host.goto(origin,{waitUntil:'domcontentloaded'});await dimensions(host,'lobby');
   await host.locator('#name').fill('Organisateur');await host.locator('#password').fill(password);await host.locator('#enter').click();
   await visible(host,'#meeting');assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
+  async function buttonColors(page,id,active){
+    const button=page.locator(id);
+    assert.equal(await button.getAttribute('aria-pressed'),String(active));
+    const color=await button.evaluate(b=>getComputedStyle(b).backgroundColor);
+    const [r,g,b]=color.match(/\d+/g).map(Number);
+    assert(active?g>r&&g>b:r>g+15&&r>b+15,id+' color '+color);
+    assert((await button.boundingBox()).height>=44);
+  }
+  await buttonColors(host,'#mic',false);await buttonColors(host,'#cam',false);
+  await dimensions(host,'media-off');
   const invite=host.url();assert.match(invite,/#join=[a-f0-9]{64}$/);
   // Simulate a browser rejecting the initial local video playback attempt.
   await host.evaluate(()=>{
@@ -78,6 +88,7 @@ try{
   assert.equal(await host.locator('#tiles').getAttribute('data-peer-count'),'0');
   assert.equal(await host.locator('#localVideo').evaluate(v=>getComputedStyle(v).transform),'matrix(-1, 0, 0, 1, 0, 0)');
   assert.equal(await host.locator('#localTile').evaluate(v=>getComputedStyle(v).position),'relative');
+  await buttonColors(host,'#mic',true);await buttonColors(host,'#cam',true);
   await dimensions(host,'solo');
   // Join/leave must change layout, not restart the local camera track.
   await host.evaluate(()=>{window.originalLocalTrack=document.getElementById('localVideo').srcObject.getVideoTracks()[0];});
@@ -143,8 +154,18 @@ try{
     assert.equal(await page.evaluate(()=>[...peers.values()].every(p=>p.sendStream.getVideoTracks().length===1&&p.associated.has(p.pc.getTransceivers().find(t=>t.receiver.track.kind==='video').sender))),true);
   }
   // Simulate a broken rendering binding while the peer remains connected.
-  await host.evaluate(()=>{const p=[...peers.values()][0];window.originalPeer=p.pc;p.tile.video.srcObject=null;p.videoRepaired=false;});
+  await host.evaluate(()=>{
+    const p=[...peers.values()][0];window.originalPeer=p.pc;
+    p.tile.video.srcObject=null;p.videoStallSince=null;p.videoRepairAttempts=0;p.videoLastRepair=null;
+    const real=p.pc.getStats.bind(p.pc);
+    p.pc.getStats=async()=>{
+      const report=await real();
+      return new Map([...report].map(([id,r])=>[id,r.type==='inbound-rtp'&&(r.kind||r.mediaType)==='video'?{...r,framesDecoded:0}:r]));
+    };
+    window.restoreVideoStats=()=>{p.pc.getStats=real;};
+  });
   await host.waitForFunction(()=>{const p=[...peers.values()][0];return p.pc===window.originalPeer&&p.tile.video.videoWidth>0&&!p.tile.video.paused;},{},{timeout:15000});
+  await host.evaluate(()=>window.restoreVideoStats());
   await host.locator('#videoHelp summary').click();
   assert.match(await host.locator('#videoReport').innerText(),/images décodées/i);
   await host.locator('#repairVideo').click();
