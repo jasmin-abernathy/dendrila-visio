@@ -62,3 +62,15 @@
 @media(max-width:600px){
   .tiles[data-layout-mode="grid"] .gridTile .tileLabel{font-size:.75rem;padding:.4rem .5rem}
 }
+
+/* Raised hand stays attached to its tile in grid, speaker and thumbnail layouts. */
+.handBadge{
+  position:absolute;z-index:3;top:.4rem;right:.4rem;
+  display:grid;place-items:center;min-width:1rem;height:1rem;
+  border:2px solid #fff;border-radius:999px;background:#ffb547;color:#382100;
+  font-size:.75rem;font-weight:800;line-height:1;box-shadow:0 1px 5px #0009;
+  pointer-events:none;font-variant-numeric:tabular-nums;
+}
+.handBadge:not(:empty){min-width:1.55rem;height:1.55rem;padding:0 .2rem}
+#hand[aria-pressed="true"]{background:#ffdf9c;color:#482b00;border-color:#94600d}
+.tiles.has-peers .stacked .handBadge{top:.2rem;right:.2rem}

@@ -46,6 +46,16 @@ with tempfile.TemporaryDirectory() as d:
         assert len(call('poll',token=h['token'])['peers'])==2
         call('close',403,token=g['token'])
         h2=call('create',name='Other',password=pwd)
+        call('hand',401,raised=True)
+        call('hand',400,token=g['token'],raised=1)
+        assert call('hand',token=g['token'],raised=True)['hands']==[g['peer']]
+        assert call('hand',token=h['token'],raised=True)['hands']==[g['peer'],h['peer']]
+        assert call('hand',token=g['token'],raised=True)['hands']==[g['peer'],h['peer']]
+        assert call('poll',token=h2['token'])['hands']==[]
+        assert call('hand',token=h2['token'],raised=True,peer=g['peer'])['hands']==[h2['peer']]
+        assert call('poll',token=h['token'])['hands']==[g['peer'],h['peer']]
+        assert call('hand',token=g['token'],raised=False)['hands']==[h['peer']]
+        assert call('hand',token=g['token'],raised=True)['hands']==[h['peer'],g['peer']]
         call('signal',404,token=g['token'],to=h2['peer'],kind='offer',payload={'type':'offer','sdp':'v=0'})
         call('signal',400,token=g['token'],to=h['peer'],kind='offer',payload={'type':'answer','sdp':'v=0'})
         call('signal',token=g['token'],to=h['peer'],kind='offer',payload={'type':'offer','sdp':'v=0'})
@@ -57,11 +67,15 @@ with tempfile.TemporaryDirectory() as d:
         a=call('join',name='Third',invite=h['invite'])
         b=call('join',name='Fourth',invite=h['invite'])
         call('join',409,name='Fifth',invite=h['invite'])
+        assert call('poll',token=a['token'])['hands']==[h['peer'],g['peer']]
+        assert call('hand',token=a['token'],raised=True)['hands']==[h['peer'],g['peer'],a['peer']]
         new=call('join',name='Guest reloaded',invite=h['invite'],previous=g['token'])
         call('poll',401,token=g['token'])
         assert len(call('poll',token=new['token'])['peers'])==4
+        assert call('poll',token=new['token'])['hands']==[h['peer'],a['peer']]
         call('leave',token=a['token'])
         assert len(call('poll',token=new['token'])['peers'])==3
+        assert call('poll',token=new['token'])['hands']==[h['peer']]
         call('close',token=h['token'])
         call('poll',401,token=new['token'])
         call('join',404,name='Late',invite=h['invite'])
@@ -72,7 +86,7 @@ with tempfile.TemporaryDirectory() as d:
                 raise AssertionError('Private file accessible: '+target)
             except urllib.error.HTTPError as e:
                 assert e.code==404
-        print('HTTP smoke: access, invitations, isolation, signal ACK, capacity, reload, leave, close, private files OK')
+        print('HTTP smoke: access, invitations, isolation, signal ACK, authenticated hand queue ordering/isolation/rejoin/leave, capacity, reload, close, private files OK')
     finally:
         server.terminate()
         server.wait(timeout=5)

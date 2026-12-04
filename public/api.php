@@ -41,6 +41,10 @@ function addPeer(PDO $db,string $room,string $name,int $host,int $now): array {
     stmt($db,'INSERT INTO peers(id,room,auth,name,host,seen) VALUES(?,?,?,?,?,?)',[$id,$room,digest($token),$name,$host,$now]);
     return ['peer'=>$id,'token'=>$token,'room'=>$room,'host'=>(bool)$host];
 }
+// The database serializes requests, so simultaneous raised hands have a stable order.
+function handQueue(PDO $db,string $room): array {
+    return stmt($db,'SELECT q.peer FROM hand_queue q JOIN peers p ON p.id=q.peer WHERE p.room=? ORDER BY q.seq',[$room])->fetchAll(PDO::FETCH_COLUMN);
+}
 function authenticate(PDO $db,int $now): array {
     $auth=$_SERVER['HTTP_AUTHORIZATION']??$_SERVER['REDIRECT_HTTP_AUTHORIZATION']??'';
     if (!preg_match('/^Bearer ([a-f0-9]{64})$/D',$auth,$m)) reject(401,'Session manquante.');
@@ -79,6 +83,7 @@ try {
     $db->exec("CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,invite TEXT UNIQUE NOT NULL,expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS peers(id TEXT PRIMARY KEY,room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,auth TEXT UNIQUE NOT NULL,name TEXT NOT NULL,host INTEGER NOT NULL,seen INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS peers_room ON peers(room);
+CREATE TABLE IF NOT EXISTS hand_queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,peer TEXT UNIQUE NOT NULL REFERENCES peers(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY AUTOINCREMENT,src TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,dst TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,kind TEXT NOT NULL,payload TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS signals_dst ON signals(dst,id);
 CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NULL,n INTEGER NOT NULL);");
@@ -128,7 +133,15 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             $signals=stmt($db,'SELECT id,src,kind,payload FROM signals WHERE dst=? ORDER BY id LIMIT 100',[$id])->fetchAll(PDO::FETCH_ASSOC);
             foreach ($signals as &$s) { $s['id']=(int)$s['id']; $s['payload']=json_decode($s['payload'],true,16,JSON_THROW_ON_ERROR); }
             unset($s);
-            $result=['peers'=>$peers,'signals'=>$signals,'expires'=>(int)$p['expires']];
+            $result=['peers'=>$peers,'signals'=>$signals,'hands'=>handQueue($db,$room),'expires'=>(int)$p['expires']];
+        } elseif ($action==='hand') {
+            $raised=$a['raised']??null;
+            if (!is_bool($raised)) reject(400,'État de la main invalide.');
+            // Only the authenticated participant may change their own hand.
+            // Repeated raises are idempotent and do not change the existing position.
+            if ($raised) stmt($db,'INSERT OR IGNORE INTO hand_queue(peer) VALUES(?)',[$id]);
+            else stmt($db,'DELETE FROM hand_queue WHERE peer=?',[$id]);
+            $result=['hands'=>handQueue($db,$room)];
         } elseif ($action==='signal') {
             $dst=keyfield($a,'to',32); $kind=field($a,'kind',12); $payload=$a['payload']??null;
             if ($dst===$id || !row($db,'SELECT id FROM peers WHERE id=? AND room=?',[$dst,$room])) reject(404,'Participant absent.');

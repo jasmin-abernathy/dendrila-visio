@@ -146,6 +146,19 @@ try{
     await dimensions(host,phase);
   }
   await setSpeech(0,0);await checkGrid(1,'grille-duo');
+  const remoteBadge=(page,name)=>page.locator('.peerTile').filter({has:page.locator('.tileName',{hasText:name})}).locator('.handBadge');
+  async function expectHand(badge,number){
+    await badge.waitFor({state:'visible',timeout:15000});
+    for(let i=0;i<100;i++){if(await badge.textContent()===number)return;await new Promise(r=>setTimeout(r,100));}
+    assert.equal(await badge.textContent(),number);
+  }
+  await guest.locator('#hand').click();
+  await expectHand(guest.locator('#localHand'),'');
+  await expectHand(remoteBadge(host,'Invité'),'');
+  assert.equal(await guest.locator('#hand').getAttribute('aria-pressed'),'true');
+  await host.locator('#hand').click();
+  await expectHand(host.locator('#localHand'),'');
+  await expectHand(remoteBadge(guest,'Organisateur'),'');
   // Noise shorter than confirmation must not leave the grid.
   await setSpeech(0.1,0);await host.waitForTimeout(150);await setSpeech(0,0);await host.waitForTimeout(700);
   assert.equal(await host.locator('#tiles').getAttribute('data-layout-mode'),'grid');
@@ -170,15 +183,39 @@ try{
   const key=new URLSearchParams(new URL(invite).hash.slice(1)).get('join');
   const extra1=await roomApi('join',{name:'Troisième',invite:key});
   await checkGrid(2,'grille-trio');
+  await expectHand(remoteBadge(host,'Invité'),'1');
+  await expectHand(host.locator('#localHand'),'2');
+  await expectHand(guest.locator('#localHand'),'1');
+  await expectHand(remoteBadge(guest,'Organisateur'),'2');
   const extra2=await roomApi('join',{name:'Quatrième',invite:key});
   await checkGrid(3,'grille-quatre');
+  await roomApi('hand',{raised:true},extra1.token);
+  await expectHand(remoteBadge(host,'Troisième'),'3');
+  await roomApi('hand',{raised:true},extra2.token);
+  await expectHand(remoteBadge(host,'Quatrième'),'4');
+  await dimensions(host,'mains-quatre');
+  await guest.locator('#hand').click();
+  await guest.locator('#localHand').waitFor({state:'hidden',timeout:15000});
+  await remoteBadge(host,'Invité').waitFor({state:'hidden',timeout:15000});
+  await expectHand(host.locator('#localHand'),'1');
+  await expectHand(remoteBadge(host,'Troisième'),'2');
+  await expectHand(remoteBadge(host,'Quatrième'),'3');
+  await guest.locator('#hand').click();
+  await expectHand(remoteBadge(host,'Invité'),'4');
   // Local speaker takes the full stage while three other people remain in the stack.
   await speech(0.06,0,true);
   await checkLayout(3,'orateur-quatre-local');
+  await expectHand(host.locator('#localHand'),'1');
+  await expectHand(remoteBadge(host,'Invité'),'4');
+  await dimensions(host,'mains-orateur');
   await speech(0,0.07,false);await checkLayout(3,'orateur-quatre-distant');
   await setSpeech(0,0);await checkGrid(3,'retour-grille-quatre');
   await roomApi('leave',{},extra2.token);await roomApi('leave',{},extra1.token);
   await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='1',{},{timeout:20000});
+  await expectHand(host.locator('#localHand'),'');
+  await expectHand(remoteBadge(host,'Invité'),'');
+  await host.locator('#hand').click();
+  await host.locator('#localHand').waitFor({state:'hidden',timeout:15000});
   // A successful share uses an unmirrored local preview; the camera mirror returns afterwards.
   if(await host.locator('#screen').isEnabled()){
     await host.evaluate(()=>{navigator.mediaDevices.getDisplayMedia=async()=>navigator.mediaDevices.getUserMedia({video:true});});
@@ -209,12 +246,13 @@ try{
   assert.equal(await host.locator('#localVideo').evaluate(v=>v.srcObject.getVideoTracks()[0]===window.originalLocalTrack),true);
   assert.equal(await host.locator('#localTile').evaluate(e=>e.classList.contains('featured')),true);
   assert.equal(await host.locator('#tiles').getAttribute('data-layout-mode'),'grid');
+  assert.equal(await host.locator('#localHand').isVisible(),false);
   await host.locator('#cam').click();assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
   await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#micLevel').evaluate(el=>el.value),0);
   host.on('dialog',d=>d.accept());await host.locator('#close').click();
   await visible(host,'#lobby');await visible(guest,'#lobby');
   assert.deepEqual(errors,[]);
-  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
+  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{
   await browser?.close();
   if(server.exitCode===null){const exited=new Promise(r=>server.once('exit',r));try{process.kill(-server.pid,'SIGTERM');}catch{}await exited;}
