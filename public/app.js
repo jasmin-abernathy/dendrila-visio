@@ -234,6 +234,7 @@ function stopSpeakerTracking(){
 $('speakerResume').onclick=()=>{prepareAudioContext();};
 function handBadge(badge,rank,numbered){
   badge.hidden=rank===0;
+  badge.parentElement.classList.toggle('handRaised',rank>0);
   badge.textContent=rank&&numbered?String(rank):'';
   if(rank){
     const label=numbered?'Main levée — position '+rank:'Main levée';

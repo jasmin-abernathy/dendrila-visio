@@ -193,6 +193,23 @@ try{
   await expectHand(remoteBadge(host,'Troisième'),'3');
   await roomApi('hand',{raised:true},extra2.token);
   await expectHand(remoteBadge(host,'Quatrième'),'4');
+  async function checkHandSpacing(){
+    for(const width of [320,375,390,430,768,1280]){
+      await host.setViewportSize({width,height:900});
+      const ok=await host.evaluate(()=>[...document.querySelectorAll('.tile.handRaised')].every(tile=>{
+        const badge=tile.querySelector('.handBadge').getBoundingClientRect();
+        const bounds=tile.getBoundingClientRect();
+        if(badge.left<bounds.left||badge.right>bounds.right||badge.top<bounds.top||badge.bottom>bounds.bottom)return false;
+        return [...tile.querySelectorAll('.tileName,.tileState,.miniName')].every(label=>{
+          const rect=label.getBoundingClientRect();
+          if(rect.width<=1||rect.height<=1)return true;
+          return rect.right<=badge.left+1||rect.left>=badge.right-1||rect.bottom<=badge.top+1||rect.top>=badge.bottom-1;
+        });
+      }));
+      assert(ok,'Raised hand overlaps a caption or escapes its tile at '+width);
+    }
+  }
+  await checkHandSpacing();
   await dimensions(host,'mains-quatre');
   await guest.locator('#hand').click();
   await guest.locator('#localHand').waitFor({state:'hidden',timeout:15000});
@@ -207,6 +224,7 @@ try{
   await checkLayout(3,'orateur-quatre-local');
   await expectHand(host.locator('#localHand'),'1');
   await expectHand(remoteBadge(host,'Invité'),'4');
+  await checkHandSpacing();
   await dimensions(host,'mains-orateur');
   await speech(0,0.07,false);await checkLayout(3,'orateur-quatre-distant');
   await setSpeech(0,0);await checkGrid(3,'retour-grille-quatre');

@@ -74,3 +74,9 @@
 .handBadge:not(:empty){min-width:1.55rem;height:1.55rem;padding:0 .2rem}
 #hand[aria-pressed="true"]{background:#ffdf9c;color:#482b00;border-color:#94600d}
 .tiles.has-peers .stacked .handBadge{top:.2rem;right:.2rem}
+
+/* Reserve the upper-right badge area when the caption is above the video. */
+.tiles.has-peers .gridTile.handRaised .tileLabel,
+.tiles.has-peers .featured.handRaised .tileLabel{padding-right:2.35rem}
+.tiles.has-peers .featured.handRaised .tileName,
+.tiles.has-peers .featured.handRaised .tileState{max-width:100%;min-width:0;overflow-wrap:anywhere}
