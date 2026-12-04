@@ -9,6 +9,7 @@ let previewTrack=null, audioContext=null, micSource=null, analyser=null, meterTi
 let featuredId='local', candidateId=null, candidateSince=0, lastSpeakerSwitch=0, speakerTimer=0;
 let layoutMode='grid', silenceSince=null;
 let handQueue=[], handPending=false, handEpoch=0;
+let videoHealthTimer=0;
 const SPEECH_RMS=0.008, SPEECH_CONFIRM_MS=450, SPEAKER_HOLD_MS=1200, SPEAKER_DOMINANCE=1.35, SILENCE_GRID_MS=1500;
 function mediaError(message){$('mediaError').textContent=message||'';$('mediaError').hidden=!message;}
 function screenAvailable(){return typeof navigator.mediaDevices?.getDisplayMedia==='function';}
@@ -54,7 +55,8 @@ function refreshPlayback(){
   $('play').textContent=videoBlocked?'Activer la lecture':'Activer le son';
 }
 function playElement(player){
-  if(!hasPlayableTrack(player)||!player.paused)return Promise.resolve();
+  // Starting playback must not wait for an unmute event that some browsers delay.
+  if(!player.srcObject?.getTracks().some(t=>t.readyState==='live')||!player.paused)return Promise.resolve();
   try{return Promise.resolve(player.play()).catch(()=>{}).finally(refreshPlayback);}
   catch{refreshPlayback();return Promise.resolve();}
 }
@@ -149,7 +151,7 @@ $('entry').addEventListener('submit',async e=>{
     current=invitePattern.test(key)?await api('join',{name,invite:key,previous:prior?.invite===key?prior.token:''},null):await api('create',{name,password:$('password').value},null);
     current.name=name;resetHands();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite));
     $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('close').hidden=!current.host;
-    stopped=false;ack=0;failures=0;updateTileLayout();startSpeakerTracking();status('Recherche des participants…');poll();
+    stopped=false;ack=0;failures=0;updateTileLayout();startSpeakerTracking();startVideoHealth();status('Recherche des participants…');poll();
   }catch(e){error(e.message);}finally{$('enter').disabled=false;}
 });
 // Keep all video elements and their MediaStreams mounted; only the layout changes.
@@ -308,7 +310,7 @@ function createTile(info){
   const article=document.createElement('article');article.className='tile peerTile';
   const video=document.createElement('video');video.autoplay=true;video.playsInline=true;video.muted=true;video.defaultMuted=true;
   const sound=document.createElement('audio');sound.autoplay=true;sound.hidden=true;
-  video.srcObject=new MediaStream();sound.srcObject=new MediaStream();
+  // Bind a populated stream when ontrack arrives, not an empty stream before negotiation.
   const label=document.createElement('div');label.className='tileLabel';
   const name=document.createElement('span');name.className='tileName';name.textContent=info.name;name.title=info.name;
   const state=document.createElement('span');state.className='tileState';state.textContent='Connexion…';
@@ -318,11 +320,28 @@ function createTile(info){
 }
 function activeVideo(){return screen||camera;}
 function currentTrack(kind){return kind==='audio'?audio:activeVideo();}
+// Like Galène, associate each outgoing track with a real, stable media stream.
+// Keep the two reserved sendrecv transceivers for our small peer-to-peer mesh.
 async function attachTracks(p){
-  for(const t of p.pc.getTransceivers()){
+  if(p.closed)return;
+  const tracks=[audio,activeVideo()].filter(t=>t&&t.readyState==='live');
+  for(const track of p.sendStream.getTracks())if(!tracks.includes(track))p.sendStream.removeTrack(track);
+  for(const track of tracks)if(!p.sendStream.getTracks().includes(track))p.sendStream.addTrack(track);
+  const jobs=p.pc.getTransceivers().map(async t=>{
     const kind=t.receiver.track.kind;
-    if(kind==='audio'||kind==='video')await t.sender.replaceTrack(currentTrack(kind));
-  }
+    if(kind!=='audio'&&kind!=='video')return;
+    if(!p.associated.has(t.sender)){
+      if(typeof t.sender.setStreams==='function')t.sender.setStreams(p.sendStream);
+      p.associated.add(t.sender);
+    }
+    const next=tracks.find(track=>track.kind===kind)||null;
+    if(t.sender.track!==next)await t.sender.replaceTrack(next);
+  });
+  // An audio sender error must not prevent attaching the video sender (or vice versa).
+  const results=await Promise.allSettled(jobs);
+  p.sendProblem=results.some(r=>r.status==='rejected');
+  if(p.sendProblem&&!p.closed)p.tile.state.textContent='Envoi média incomplet';
+  sendMediaState(p);
 }
 function transmit(p,kind,payload){
   if(!current||p.closed)return Promise.resolve();
@@ -342,9 +361,103 @@ function bindChannel(p,channel){
   p.channel=channel;channel.onopen=refreshChat;channel.onclose=refreshChat;
   channel.onmessage=e=>{if(typeof e.data==='string'&&e.data.length<=1000)addChat(p.info.name,e.data);};refreshChat();
 }
+// Peer-only media status and aggregate WebRTC counters. No server telemetry,
+ // SDP, addresses, identifiers, credential values or remote device information.
+function metric(report,type,key){
+  const values=[...report.values()].filter(r=>r.type===type&&(r.kind||r.mediaType)==='video'&&Number.isFinite(r[key])).map(r=>r[key]);
+  return values.length?values.reduce((a,b)=>a+b,0):null;
+}
+function candidateKind(report){
+  for(const r of report.values())if(r.type==='transport'&&r.selectedCandidatePairId){
+    const pair=report.get(r.selectedCandidatePairId);
+    const kind=report.get(pair?.localCandidateId)?.candidateType;
+    if(['host','srflx','prflx','relay'].includes(kind))return kind;
+  }
+  return 'inconnu';
+}
+function sendMediaState(p){
+  if(p.closed||p.control?.readyState!=='open'||p.control.bufferedAmount>4096)return;
+  const count=p.health?.sent??null;
+  try{p.control.send(JSON.stringify({video:!!activeVideo(),sent:count,sendProblem:!!p.sendProblem}));}catch{}
+}
+function bindMediaControl(p,channel){
+  p.control=channel;
+  channel.onopen=()=>sendMediaState(p);
+  channel.onmessage=e=>{
+    if(typeof e.data!=='string'||e.data.length>256)return;
+    try{
+      const data=JSON.parse(e.data);
+      if(typeof data.video!=='boolean'||typeof data.sendProblem!=='boolean')return;
+      const sent=Number.isSafeInteger(data.sent)&&data.sent>=0?data.sent:null;
+      p.remoteMedia={video:data.video,sent,sendProblem:data.sendProblem};
+    }catch{}
+  };
+}
+function bindRemoteTrack(p,track,force=false){
+  if(p.closed)return;
+  const player=track.kind==='video'?p.tile.video:p.tile.sound;
+  if(force||!player.srcObject?.getTracks().includes(track)){
+    // Reattach a populated stream to reset a stalled/frozen media element.
+    player.srcObject=new MediaStream([track]);
+  }
+  if(track.kind==='video'){player.muted=true;player.defaultMuted=true;player.playsInline=true;}
+  void playElement(player);
+}
+function repairRemoteVideo(p){
+  if(p.closed)return;
+  const track=p.stream.getVideoTracks().find(t=>t.readyState==='live');
+  if(track)bindRemoteTrack(p,track,true);
+}
+function videoReport(){
+  const show=n=>n===null||n===undefined?'n.d.':String(n);
+  const lines=[...peers.values()].map((p,i)=>{
+    const h=p.health||{},r=p.remoteMedia;
+    return 'Participant '+(i+1)+' : '+p.pc.connectionState+' · réseau '+(h.route||'inconnu')+'\n'
+      +'Caméra distante : '+(r?r.video?'activée':'coupée':'état inconnu')+'\n'
+      +'Images envoyées par cet appareil : '+show(h.sent)+'\n'
+      +'Images envoyées par l’autre appareil : '+show(r?.sent)+'\n'
+      +'Octets vidéo reçus : '+show(h.received)+' · images décodées : '+show(h.decoded)+'\n'
+      +'Images présentées : '+show(h.rendered)+' · lecture '+(p.tile.video.paused?'en pause':'active')
+      +(r?.sendProblem||p.sendProblem?' · erreur d’envoi média':'');
+  });
+  $('videoReport').textContent=lines.join('\n\n')||'Aucun autre participant connecté.';
+}
+async function inspectVideo(p){
+  if(p.closed||p.inspecting)return;
+  p.inspecting=true;
+  try{
+    const report=await p.pc.getStats();
+    if(p.closed)return;
+    const player=p.tile.video,previous=p.health;
+    const health={sent:metric(report,'outbound-rtp','framesEncoded'),received:metric(report,'inbound-rtp','bytesReceived'),decoded:metric(report,'inbound-rtp','framesDecoded'),rendered:player.getVideoPlaybackQuality?.().totalVideoFrames??null,route:candidateKind(report)};
+    p.health=health;
+    const decodedAdvances=previous?.decoded!=null&&health.decoded!=null&&health.decoded>previous.decoded;
+    const renderedAdvances=previous?.rendered!=null&&health.rendered!=null&&health.rendered>previous.rendered;
+    if(renderedAdvances&&player.videoWidth>0)p.videoRepaired=false;
+    const stalled=decodedAdvances&&(!player.videoWidth||(health.rendered!=null&&!renderedAdvances));
+    if(stalled&&!p.videoRepaired&&!document.hidden){
+      p.videoRepaired=true;repairRemoteVideo(p);
+    }
+    if(p.pc.connectionState==='connected'){
+      const label=p.remoteMedia?.video===false?'Caméra coupée':
+        (p.remoteMedia?.video===true&&!player.videoWidth?'Image en attente':'Connecté');
+      if(!p.sendProblem)p.tile.state.textContent=label;
+    }
+    sendMediaState(p);
+  }catch{}finally{p.inspecting=false;if(!p.closed)videoReport();}
+}
+function startVideoHealth(){
+  clearInterval(videoHealthTimer);
+  videoHealthTimer=setInterval(()=>{if(!document.hidden)for(const p of peers.values())void inspectVideo(p);},2000);
+}
+function stopVideoHealth(){clearInterval(videoHealthTimer);videoHealthTimer=0;$('videoReport').textContent='Aucun autre participant connecté.';$('videoHelp').open=false;}
+$('repairVideo').onclick=()=>{
+  for(const p of peers.values()){repairRemoteVideo(p);void inspectVideo(p);}
+  resumeRemoteMedia();
+};
 function createPeer(info){
   const pc=new RTCPeerConnection({iceServers:current.iceServers||[]});
-  const p={id:info.id,info,pc,tile:createTile(info),stream:new MediaStream(),pending:[],queue:Promise.resolve(),out:Promise.resolve(),closed:false};
+  const p={id:info.id,info,pc,tile:createTile(info),stream:new MediaStream(),sendStream:new MediaStream(),associated:new WeakSet(),pending:[],queue:Promise.resolve(),out:Promise.resolve(),closed:false};
   peers.set(info.id,p);updateTileLayout();
   for(const player of [p.tile.video,p.tile.sound]){
     for(const event of ['playing','pause','loadeddata','emptied','ended','error'])player.addEventListener(event,refreshPlayback);
@@ -352,12 +465,13 @@ function createPeer(info){
   pc.ontrack=e=>{
     if(p.closed)return;
     const track=e.track,player=track.kind==='video'?p.tile.video:p.tile.sound;
+    // Prefer the browser's real track event; support older streamless senders too.
     if(!p.stream.getTracks().includes(track))p.stream.addTrack(track);
-    if(!player.srcObject.getTracks().includes(track))player.srcObject.addTrack(track);
+    bindRemoteTrack(p,track);
     if(track.kind==='audio')ensurePeerAnalysis(p);
     // ontrack can precede any usable frames, particularly when the other camera
     // starts after joining or a mobile network temporarily interrupts RTP.
-    const resume=()=>{if(!p.closed){playPeer(p);refreshPlayback();}};
+    const resume=()=>{if(!p.closed){bindRemoteTrack(p,track);playPeer(p);refreshPlayback();}};
     track.addEventListener('unmute',resume);
     track.addEventListener('mute',refreshPlayback);
     track.addEventListener('ended',()=>{
@@ -369,11 +483,13 @@ function createPeer(info){
   };
   pc.onicecandidate=e=>{if(e.candidate)transmit(p,'ice',e.candidate.toJSON());};
   pc.onconnectionstatechange=()=>{const states={new:'Connexion…',connecting:'Connexion…',connected:'Connecté',disconnected:'Connexion interrompue',failed:'Connexion impossible — relais TURN peut-être nécessaire',closed:'Déconnecté'};p.tile.state.textContent=states[pc.connectionState]||pc.connectionState;};
-  pc.ondatachannel=e=>{if(e.channel.label==='chat')bindChannel(p,e.channel);else e.channel.close();};
+  pc.ondatachannel=e=>{if(e.channel.label==='chat')bindChannel(p,e.channel);else if(e.channel.label==='media-state')bindMediaControl(p,e.channel);else e.channel.close();};
   if(current.peer<info.id){
     p.queue=p.queue.then(async()=>{
-      pc.addTransceiver('audio',{direction:'sendrecv'});pc.addTransceiver('video',{direction:'sendrecv'});
-      await attachTracks(p);bindChannel(p,pc.createDataChannel('chat'));
+      for(const kind of ['audio','video']){
+        const t=pc.addTransceiver(kind,{direction:'sendrecv',streams:[p.sendStream]});p.associated.add(t.sender);
+      }
+      await attachTracks(p);bindChannel(p,pc.createDataChannel('chat'));bindMediaControl(p,pc.createDataChannel('media-state'));
       await pc.setLocalDescription(await pc.createOffer());await transmit(p,'offer',pc.localDescription.toJSON());
     }).catch(e=>{p.tile.state.textContent='Impossible de préparer la connexion.';});
   }
@@ -469,7 +585,7 @@ $('play').onclick=()=>{prepareAudioContext();resumeRemoteMedia();};
 $('copy').onclick=async()=>{if(!current)return;const link=inviteUrl(current.invite);try{await navigator.clipboard.writeText(link);status('Invitation copiée. Partagez-la uniquement avec vos invités.');}catch{window.prompt('Copiez le lien d’invitation :',link);}};
 $('chatForm').addEventListener('submit',e=>{e.preventDefault();const text=$('message').value.trim();if(!text||text.length>1000)return;let sent=0;for(const p of peers.values()){if(p.channel?.readyState==='open'&&p.channel.bufferedAmount<65536){try{p.channel.send(text);sent++;}catch{}}}if(sent){addChat('Vous',text);$('message').value='';}else error('Aucun participant connecté pour recevoir le message.');});
 function reset(clearHash){
-  stopped=true;clearTimeout(timer);stopSpeakerTracking();for(const id of peers.keys())removePeer(id);
+  stopped=true;clearTimeout(timer);stopSpeakerTracking();stopVideoHealth();for(const id of peers.keys())removePeer(id);
   for(const t of [audio,camera,screen])t?.stop();audio=camera=screen=null;syncLocal();current=null;ack=0;store(null);updateTileLayout();resetHands();
   if(audioContext){void audioContext.close().catch(()=>{});audioContext=null;}mediaError('');$('messages').replaceChildren();$('meeting').hidden=true;$('lobby').hidden=false;$('play').hidden=true;
   if(clearHash){history.replaceState(null,'',location.pathname);}$('name').focus();configureLobby();

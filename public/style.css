@@ -80,3 +80,5 @@
 .tiles.has-peers .featured.handRaised .tileLabel{padding-right:2.35rem}
 .tiles.has-peers .featured.handRaised .tileName,
 .tiles.has-peers .featured.handRaised .tileState{max-width:100%;min-width:0;overflow-wrap:anywhere}
+
+#videoHelp{margin:0 0 1rem}#videoHelp summary{cursor:pointer}#videoReport{white-space:pre-line;overflow-wrap:anywhere;margin:.75rem 0 0}#repairVideo{max-width:100%}

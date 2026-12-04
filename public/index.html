@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
-<link rel="stylesheet" href="style.css?v=0.1.0-a10">
-<script src="app.js?v=0.1.0-a13" defer></script>
+<link rel="stylesheet" href="style.css?v=0.1.0-a14">
+<script src="app.js?v=0.1.0-a14" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -47,6 +47,7 @@
     <p id="meterStatus" class="muted">Micro coupé</p>
     <button id="resumeMeter" type="button" hidden>Activer le test micro</button>
   </section>
+  <details id="videoHelp" class="chat"><summary>Problème d’image ?</summary><button id="repairVideo" type="button">Relancer les images distantes</button><p id="videoReport" class="muted" aria-live="off">Aucun autre participant connecté.</p></details>
   <section class="chat"><h2>Messages</h2><p class="muted">Les messages sont transmis aux participants connectés, sans historique serveur.</p><div id="messages" role="log" aria-live="polite"></div><form id="chatForm"><label for="message" class="sr">Message</label><input id="message" maxlength="1000" placeholder="Écrire un message…" autocomplete="off"><button type="submit" id="send" disabled>Envoyer</button></form></section>
 </section>
 <p id="error" role="alert" hidden></p>

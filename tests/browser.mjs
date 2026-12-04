@@ -137,6 +137,20 @@ try{
   await host.locator('#play').click();
   await host.waitForFunction(()=>[...peers.values()].every(p=>!p.tile.sound.paused&&p.tile.sound.srcObject.getAudioTracks().length===1&&p.tile.sound.srcObject.getVideoTracks().length===0),{},{timeout:15000});
   await host.locator('#play').waitFor({state:'hidden',timeout:15000});
+  // Real sender stream associations and bidirectional aggregate RTP health.
+  for(const page of [host,guest]){
+    await page.waitForFunction(()=>[...peers.values()].every(p=>p.remoteMedia?.video===true&&p.health?.decoded>0&&p.health?.sent>0&&p.remoteMedia.sent>0),{},{timeout:20000});
+    assert.equal(await page.evaluate(()=>[...peers.values()].every(p=>p.sendStream.getVideoTracks().length===1&&p.associated.has(p.pc.getTransceivers().find(t=>t.receiver.track.kind==='video').sender))),true);
+  }
+  // Simulate a broken rendering binding while the peer remains connected.
+  await host.evaluate(()=>{const p=[...peers.values()][0];window.originalPeer=p.pc;p.tile.video.srcObject=null;p.videoRepaired=false;});
+  await host.waitForFunction(()=>{const p=[...peers.values()][0];return p.pc===window.originalPeer&&p.tile.video.videoWidth>0&&!p.tile.video.paused;},{},{timeout:15000});
+  await host.locator('#videoHelp summary').click();
+  assert.match(await host.locator('#videoReport').innerText(),/images décodées/i);
+  await host.locator('#repairVideo').click();
+  await host.waitForFunction(()=>{const p=[...peers.values()][0];return p.pc===window.originalPeer&&p.tile.video.videoWidth>0&&!p.tile.video.paused;},{},{timeout:15000});
+  await dimensions(host,'diagnostic-video');
+  await host.locator('#videoHelp summary').click();
   // Verify a real received audio track is analysed before simulating deterministic RMS levels.
   await host.waitForFunction(()=>[...peers.values()].some(p=>p.speakerAnalyser&&p.speakerTrack?.readyState==='live'&&!p.speakerTrack.muted&&sampleRms(p.speakerAnalyser,p.speakerTrack,p.speakerSamples)>0.001),{},{timeout:20000});
   await host.evaluate(()=>{
@@ -337,7 +351,7 @@ try{
   assert.match(await unsupported.locator('#screenHint').textContent(),/ordinateur/);
   await unsupported.close();
   assert.deepEqual(errors,[]);
-  console.log('Browser smoke: two real WebRTC peers, bidirectional decoded video with independent remote audio and autoplay recovery, bidirectional data channel, media controls, requested microphone echo/noise/gain processing, remote shared-screen pixels and camera restoration, unsupported capture detection, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
+  console.log('Browser smoke: two real WebRTC peers, bidirectional decoded video, explicit sender streams, RTP health, rendering recovery and independent remote audio, bidirectional data channel, media controls, requested microphone echo/noise/gain processing, remote shared-screen pixels and camera restoration, unsupported capture detection, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{
   await browser?.close();
   if(server.exitCode===null){const exited=new Promise(r=>server.once('exit',r));try{process.kill(-server.pid,'SIGTERM');}catch{}await exited;}
