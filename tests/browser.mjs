@@ -101,7 +101,37 @@ try{
     }
     await dimensions(host,phase);
   }
+  // Reproduce the reported asymmetry: host media already active at join, guest
+  // enables camera/mic later, and host's browser blocks audible autoplay.
+  await host.evaluate(()=>{
+    const sound=[...peers.values()][0].tile.sound;
+    const native=sound.play.bind(sound);
+    window.testRemoteAudioBlocked=true;
+    sound.autoplay=false;sound.pause();
+    sound.play=()=>window.testRemoteAudioBlocked?Promise.reject(new DOMException('Autoplay blocked','NotAllowedError')):native();
+  });
   await guest.locator('#mic').click();
+  await guest.locator('#cam').click();
+  for(const page of [host,guest]){
+    await page.waitForFunction(()=>{
+      const video=document.querySelector('.peerTile video');
+      return video&&video.muted&&!video.paused&&video.videoWidth>0&&video.readyState>=2&&video.currentTime>0;
+    },{},{timeout:30000});
+    const actual=await page.evaluate(async()=>{
+      const v=document.querySelector('.peerTile video');
+      const start=v.getVideoPlaybackQuality().totalVideoFrames;
+      await new Promise(r=>setTimeout(r,450));
+      return {advances:v.getVideoPlaybackQuality().totalVideoFrames>start,videoTracks:v.srcObject.getVideoTracks().length,audioTracks:v.srcObject.getAudioTracks().length};
+    });
+    assert(actual.advances&&actual.videoTracks===1&&actual.audioTracks===0,JSON.stringify(actual));
+  }
+  await host.locator('#play').waitFor({state:'visible',timeout:15000});
+  assert.equal(await host.locator('#play').textContent(),'Activer le son');
+  await dimensions(host,'son-bloque-video-bidirectionnelle');
+  await host.evaluate(()=>{window.testRemoteAudioBlocked=false;});
+  await host.locator('#play').click();
+  await host.waitForFunction(()=>[...peers.values()].every(p=>!p.tile.sound.paused&&p.tile.sound.srcObject.getAudioTracks().length===1&&p.tile.sound.srcObject.getVideoTracks().length===0),{},{timeout:15000});
+  await host.locator('#play').waitFor({state:'hidden',timeout:15000});
   // Verify a real received audio track is analysed before simulating deterministic RMS levels.
   await host.waitForFunction(()=>[...peers.values()].some(p=>p.speakerAnalyser&&p.speakerTrack?.readyState==='live'&&!p.speakerTrack.muted&&sampleRms(p.speakerAnalyser,p.speakerTrack,p.speakerSamples)>0.001),{},{timeout:20000});
   await host.evaluate(()=>{
@@ -252,7 +282,7 @@ try{
     assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'true');
     assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'true');
   }
-  await guest.waitForFunction(()=>{const v=[...document.querySelectorAll('#tiles video')].find(v=>v.id!=='localVideo');return v&&v.videoWidth>0;},{},{timeout:30000});
+  await Promise.all([host,guest].map(page=>page.waitForFunction(()=>{const v=document.querySelector('.peerTile video');return v&&v.videoWidth>0&&!v.paused;},{},{timeout:30000})));
   await host.locator('#message').fill('Bonjour depuis WebRTC');await host.locator('#send').click();
   await guest.getByText('Bonjour depuis WebRTC',{exact:false}).waitFor({timeout:30000});
   await guest.locator('#message').fill('Réponse locale');await guest.locator('#send').click();
@@ -270,7 +300,7 @@ try{
   host.on('dialog',d=>d.accept());await host.locator('#close').click();
   await visible(host,'#lobby');await visible(guest,'#lobby');
   assert.deepEqual(errors,[]);
-  console.log('Browser smoke: two real WebRTC peers, fake video, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
+  console.log('Browser smoke: two real WebRTC peers, bidirectional decoded video with independent remote audio and autoplay recovery, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{
   await browser?.close();
   if(server.exitCode===null){const exited=new Promise(r=>server.once('exit',r));try{process.kill(-server.pid,'SIGTERM');}catch{}await exited;}

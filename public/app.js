@@ -37,15 +37,35 @@ function friendlyMediaError(e,kind){
   if(e?.name==='InvalidStateError')return 'Gardez cette page au premier plan puis réessayez.';
   return 'Impossible d’activer '+(kind==='audio'?'le micro':kind==='video'?'la caméra':'le partage d’écran')+'. Réessayez ou utilisez un autre navigateur.';
 }
+// Separate image and sound: an audible autoplay restriction must never hide video.
+function hasPlayableTrack(player){
+  return Boolean(player.srcObject?.getTracks().some(t=>t.readyState==='live'&&!t.muted&&t.enabled));
+}
 function refreshPlayback(){
-  $('play').hidden=![...peers.values()].some(p=>!p.closed&&p.stream.getTracks().length&&p.tile.video.paused);
+  let videoBlocked=false,audioBlocked=false;
+  for(const p of peers.values()){
+    if(p.closed)continue;
+    videoBlocked||=hasPlayableTrack(p.tile.video)&&p.tile.video.paused;
+    audioBlocked||=hasPlayableTrack(p.tile.sound)&&p.tile.sound.paused;
+  }
+  $('play').hidden=!(videoBlocked||audioBlocked);
+  $('play').textContent=videoBlocked?'Activer la lecture':'Activer le son';
+}
+function playElement(player){
+  if(!hasPlayableTrack(player)||!player.paused)return Promise.resolve();
+  try{return Promise.resolve(player.play()).catch(()=>{}).finally(refreshPlayback);}
+  catch{refreshPlayback();return Promise.resolve();}
 }
 function playPeer(p){
-  if(p.closed||!p.stream.getTracks().length)return Promise.resolve();
-  let attempt;
-  try{attempt=p.tile.video.play();}catch{refreshPlayback();return Promise.resolve();}
-  return Promise.resolve(attempt).catch(()=>{}).finally(refreshPlayback);
+  if(p.closed)return;
+  // Call both play() methods in the same gesture, without awaiting either one.
+  void playElement(p.tile.video);void playElement(p.tile.sound);
 }
+function resumeRemoteMedia(){
+  for(const p of peers.values())playPeer(p);
+  refreshPlayback();
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)resumeRemoteMedia();});
 function stopMicMeter(){
   clearInterval(meterTimer);meterTimer=0;
   if(micSource)micSource.disconnect();
@@ -284,13 +304,15 @@ $('hand').onclick=async()=>{
 };
 function createTile(info){
   const article=document.createElement('article');article.className='tile peerTile';
-  const video=document.createElement('video');video.autoplay=true;video.playsInline=true;
+  const video=document.createElement('video');video.autoplay=true;video.playsInline=true;video.muted=true;video.defaultMuted=true;
+  const sound=document.createElement('audio');sound.autoplay=true;sound.hidden=true;
+  video.srcObject=new MediaStream();sound.srcObject=new MediaStream();
   const label=document.createElement('div');label.className='tileLabel';
   const name=document.createElement('span');name.className='tileName';name.textContent=info.name;name.title=info.name;
   const state=document.createElement('span');state.className='tileState';state.textContent='Connexion…';
   const hand=document.createElement('span');hand.className='handBadge';hand.setAttribute('role','img');hand.hidden=true;
-  label.append(name,state);article.append(video,label,hand);$('tiles').append(article);
-  return {article,video,state,name,hand};
+  label.append(name,state);article.append(video,sound,label,hand);$('tiles').append(article);
+  return {article,video,sound,state,name,hand};
 }
 function activeVideo(){return screen||camera;}
 function currentTrack(kind){return kind==='audio'?audio:activeVideo();}
@@ -321,9 +343,28 @@ function bindChannel(p,channel){
 function createPeer(info){
   const pc=new RTCPeerConnection({iceServers:current.iceServers||[]});
   const p={id:info.id,info,pc,tile:createTile(info),stream:new MediaStream(),pending:[],queue:Promise.resolve(),out:Promise.resolve(),closed:false};
-  peers.set(info.id,p);updateTileLayout();p.tile.video.srcObject=p.stream;
-  for(const event of ['playing','pause','loadeddata','emptied'])p.tile.video.addEventListener(event,refreshPlayback);
-  pc.ontrack=e=>{if(p.closed)return;if(!p.stream.getTracks().includes(e.track))p.stream.addTrack(e.track);if(e.track.kind==='audio')ensurePeerAnalysis(p);refreshPlayback();void playPeer(p);};
+  peers.set(info.id,p);updateTileLayout();
+  for(const player of [p.tile.video,p.tile.sound]){
+    for(const event of ['playing','pause','loadeddata','emptied','ended','error'])player.addEventListener(event,refreshPlayback);
+  }
+  pc.ontrack=e=>{
+    if(p.closed)return;
+    const track=e.track,player=track.kind==='video'?p.tile.video:p.tile.sound;
+    if(!p.stream.getTracks().includes(track))p.stream.addTrack(track);
+    if(!player.srcObject.getTracks().includes(track))player.srcObject.addTrack(track);
+    if(track.kind==='audio')ensurePeerAnalysis(p);
+    // ontrack can precede any usable frames, particularly when the other camera
+    // starts after joining or a mobile network temporarily interrupts RTP.
+    const resume=()=>{if(!p.closed){playPeer(p);refreshPlayback();}};
+    track.addEventListener('unmute',resume);
+    track.addEventListener('mute',refreshPlayback);
+    track.addEventListener('ended',()=>{
+      p.stream.removeTrack(track);player.srcObject?.removeTrack(track);
+      if(track.kind==='audio'&&!p.closed)ensurePeerAnalysis(p);
+      refreshPlayback();
+    });
+    resume();
+  };
   pc.onicecandidate=e=>{if(e.candidate)transmit(p,'ice',e.candidate.toJSON());};
   pc.onconnectionstatechange=()=>{const states={new:'Connexion…',connecting:'Connexion…',connected:'Connecté',disconnected:'Connexion interrompue',failed:'Connexion impossible — relais TURN peut-être nécessaire',closed:'Déconnecté'};p.tile.state.textContent=states[pc.connectionState]||pc.connectionState;};
   pc.ondatachannel=e=>{if(e.channel.label==='chat')bindChannel(p,e.channel);else e.channel.close();};
@@ -336,7 +377,7 @@ function createPeer(info){
   }
   return p;
 }
-function removePeer(id){const p=peers.get(id);if(!p)return;p.closed=true;stopPeerAnalysis(p);p.pc.close();p.tile.article.remove();peers.delete(id);updateTileLayout();refreshChat();refreshPlayback();}
+function removePeer(id){const p=peers.get(id);if(!p)return;p.closed=true;stopPeerAnalysis(p);p.pc.close();for(const player of [p.tile.video,p.tile.sound]){player.pause();player.srcObject=null;}p.tile.article.remove();peers.delete(id);updateTileLayout();refreshChat();refreshPlayback();}
 async function handleSignal(p,s){
   if(p.closed)return;
   if(s.kind==='ice'){
@@ -408,7 +449,7 @@ async function media(kind,button){
     }syncLocal();
   }catch(e){if(current===session)mediaError(friendlyMediaError(e,kind));}finally{button.disabled=false;}
 }
-$('mic').onclick=()=>media('audio',$('mic'));$('cam').onclick=()=>media('video',$('cam'));
+$('mic').onclick=()=>{resumeRemoteMedia();void media('audio',$('mic'));};$('cam').onclick=()=>{resumeRemoteMedia();void media('video',$('cam'));};
 $('screen').onclick=async()=>{
   if(!current)return;const session=current;mediaError('');$('screen').disabled=true;
   try{
@@ -422,7 +463,7 @@ $('screen').onclick=async()=>{
     }syncLocal();
   }catch(e){if(current===session)mediaError(friendlyMediaError(e,'screen'));}finally{screenControl();}
 };
-$('play').onclick=()=>{prepareAudioContext();for(const p of peers.values())void playPeer(p);};
+$('play').onclick=()=>{prepareAudioContext();resumeRemoteMedia();};
 $('copy').onclick=async()=>{if(!current)return;const link=inviteUrl(current.invite);try{await navigator.clipboard.writeText(link);status('Invitation copiée. Partagez-la uniquement avec vos invités.');}catch{window.prompt('Copiez le lien d’invitation :',link);}};
 $('chatForm').addEventListener('submit',e=>{e.preventDefault();const text=$('message').value.trim();if(!text||text.length>1000)return;let sent=0;for(const p of peers.values()){if(p.channel?.readyState==='open'&&p.channel.bufferedAmount<65536){try{p.channel.send(text);sent++;}catch{}}}if(sent){addChat('Vous',text);$('message').value='';}else error('Aucun participant connecté pour recevoir le message.');});
 function reset(clearHash){
