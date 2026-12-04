@@ -368,7 +368,7 @@ async function poll(){
       if(current!==session||stopped)return;
       ack=Math.max(ack,s.id);
     }
-    failures=0;status(data.peers.length+' / 4 participants · '+(peers.size?'Salon ouvert':'En attente d’un invité'));
+    failures=0;status(data.peers.length+' / 4 participants · '+(peers.size?'Salon ouvert':'En attente d’un invité')+(current.turnStatus==='unavailable'?' · Relais indisponible':''));
   }catch(e){
     if(current!==session||stopped)return;
     if(e.status===401){error(e.message);reset(true);return;}

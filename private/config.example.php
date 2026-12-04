@@ -10,4 +10,6 @@ return [
     // TURN credentials included here are given to authorized room participants.
     // For internet use prefer a dedicated, time-limited credential service.
     'ice_servers' => [],
+    // Optional Cloudflare TURN: see README; create cloudflare-turn.json privately
+    // beside this file (0600) only after accepting the provider's terms and costs.
 ];

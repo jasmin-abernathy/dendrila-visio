@@ -39,11 +39,19 @@ with tempfile.TemporaryDirectory() as d:
         call('create',403,name='Host',password=pwd,extra_headers={'Origin':'https://other.invalid'})
         h=call('create',name='Host',password=pwd)
         assert len(h['invite'])==64 and h['host']
+        assert h['iceServers']==[] and 'turnStatus' not in h
         call('poll',401)
         call('join',404,name='Invalid',invite='a'*64)
+        # An invalid opt-in must not contact a provider or break joining.
+        turnfile=p/'cloudflare-turn.json'
+        turnfile.write_text(json.dumps({'key_id':'invalid','secret':'test-invalid-secret'}))
+        turnfile.chmod(0o600)
         g=call('join',name='Guest',invite=h['invite'])
-        assert not g['host']
-        assert len(call('poll',token=h['token'])['peers'])==2
+        assert not g['host'] and g['turnStatus']=='unavailable' and g['iceServers']==[]
+        assert 'test-invalid-secret' not in json.dumps(g)
+        turnfile.unlink()
+        poll=call('poll',token=h['token'])
+        assert len(poll['peers'])==2 and 'iceServers' not in poll and 'turnStatus' not in poll
         call('close',403,token=g['token'])
         h2=call('create',name='Other',password=pwd)
         call('hand',401,raised=True)

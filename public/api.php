@@ -52,6 +52,65 @@ function authenticate(PDO $db,int $now): array {
     if (!$p) reject(401,'Session expirée ou salon fermé.');
     return $p;
 }
+// Optional managed TURN. A private key file explicitly opts this instance in.
+// Never expose or log the permanent key. Request credentials only after valid entry
+// and after releasing the SQLite write transaction.
+function entryIceServers(array $config,string $configReal): array {
+    $base=$config['ice_servers']??[];
+    $file=dirname($configReal).'/cloudflare-turn.json';
+    if (!file_exists($file) && !is_link($file)) return ['iceServers'=>$base];
+    try {
+        if (!is_file($file) || is_link($file) || realpath($file)!==$file || (fileperms($file)&0077)!==0 || filesize($file)>4096)
+            throw new RuntimeException('Invalid private TURN file');
+        $keys=json_decode(file_get_contents($file),true,8,JSON_THROW_ON_ERROR);
+        $id=$keys['key_id']??null; $secret=$keys['secret']??null;
+        if (!is_string($id) || !preg_match('/^[a-f0-9]{32}$/iD',$id) || !is_string($secret) || !preg_match('/^[A-Za-z0-9._~-]{16,256}$/D',$secret) || !extension_loaded('curl'))
+            throw new RuntimeException('Invalid TURN configuration');
+        $body='';
+        $curl=curl_init('https://rtc.live.cloudflare.com/v1/turn/keys/'.$id.'/credentials/generate-ice-servers');
+        if ($curl===false) throw new RuntimeException('TURN connection unavailable');
+        try {
+            curl_setopt_array($curl,[
+                CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>'{"ttl":18000}',
+                CURLOPT_HTTPHEADER=>['Authorization: Bearer '.$secret,'Content-Type: application/json'],
+                CURLOPT_CONNECTTIMEOUT=>3,CURLOPT_TIMEOUT=>6,CURLOPT_FOLLOWLOCATION=>false,
+                CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_PROTOCOLS=>CURLPROTO_HTTPS,
+                CURLOPT_WRITEFUNCTION=>static function($ch,string $chunk) use (&$body): int {
+                    if (strlen($body)+strlen($chunk)>32768) return 0;
+                    $body.=$chunk;return strlen($chunk);
+                }
+            ]);
+            $ok=curl_exec($curl);$status=curl_getinfo($curl,CURLINFO_RESPONSE_CODE);
+        } finally {curl_close($curl);}
+        if ($ok===false || $status!==201) throw new RuntimeException('TURN credential request failed');
+        $response=json_decode($body,true,16,JSON_THROW_ON_ERROR);
+        $allowed=[
+            'turn:turn.cloudflare.com:3478?transport=udp',
+            'turn:turn.cloudflare.com:3478?transport=tcp',
+            'turn:turn.cloudflare.com:443?transport=udp',
+            'turn:turn.cloudflare.com:80?transport=tcp',
+            'turns:turn.cloudflare.com:5349?transport=tcp',
+            'turns:turn.cloudflare.com:443?transport=tcp'
+        ];
+        $relays=[];
+        foreach (($response['iceServers']??[]) as $item) {
+            if (!is_array($item)) continue;
+            $urls=array_values(array_intersect($allowed,array_filter((array)($item['urls']??[]),'is_string')));
+            $user=$item['username']??null;$credential=$item['credential']??null;
+            if ($urls && is_string($user) && $user!=='' && strlen($user)<=1024 && is_string($credential) && $credential!=='' && strlen($credential)<=1024) {
+                $relays[]=['urls'=>$urls,'username'=>$user,'credential'=>$credential];
+            }
+        }
+        if (!$relays) throw new RuntimeException('No usable TURN endpoints');
+        // Keep configured STUN; add the provider's STUN only when none is configured.
+        if (!$base) $base=[['urls'=>'stun:stun.cloudflare.com:3478']];
+        return ['iceServers'=>array_merge($base,$relays),'turnStatus'=>'ready'];
+    } catch (Throwable $e) {
+        // Never log provider response bodies, credentials or URLs containing the key.
+        error_log('Dendrila Visio: managed TURN unavailable');
+        return ['iceServers'=>$base,'turnStatus'=>'unavailable'];
+    }
+}
 $db=null; $tx=false;
 try {
     if (($_SERVER['REQUEST_METHOD']??'')!=='POST') reject(405,'Utilisez POST.');
@@ -164,6 +223,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         } else reject(400,'Action inconnue.');
     }
     $db->exec('COMMIT'); $tx=false;
+    if ($action==='create' || $action==='join') $result=array_replace($result,entryIceServers($config,$configReal));
     respond(200,$result);
 } catch (ApiError $e) {
     if ($tx && $db) $db->exec('ROLLBACK');
