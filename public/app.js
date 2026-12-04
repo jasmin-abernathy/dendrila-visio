@@ -12,9 +12,11 @@ let handQueue=[], handPending=false, handEpoch=0;
 const SPEECH_RMS=0.008, SPEECH_CONFIRM_MS=450, SPEAKER_HOLD_MS=1200, SPEAKER_DOMINANCE=1.35, SILENCE_GRID_MS=1500;
 function mediaError(message){$('mediaError').textContent=message||'';$('mediaError').hidden=!message;}
 function screenAvailable(){return typeof navigator.mediaDevices?.getDisplayMedia==='function';}
+function androidBrowser(){return navigator.userAgentData?.platform==='Android'||/Android/i.test(navigator.userAgent);}
 function screenControl(){
   $('screen').disabled=!screenAvailable();
   $('screenHint').hidden=screenAvailable();
+  $('screenHint').textContent='Le partage d’écran n’est pas disponible dans ce navigateur. Utilisez un navigateur compatible sur ordinateur.';
 }
 screenControl();
 function updatePreviewControl(){
@@ -30,7 +32,7 @@ for(const event of ['playing','pause','loadeddata','emptied','waiting'])localVid
 $('playLocal').onclick=()=>playPreview();
 function friendlyMediaError(e,kind){
   if(e?.name==='NotAllowedError'||e?.name==='PermissionDeniedError'||/permission denied/i.test(e?.message||'')){
-    return kind==='screen'?'Partage d’écran refusé ou annulé par le navigateur. Le micro et la caméra restent inchangés. Essayez depuis un ordinateur si nécessaire.':'Accès '+(kind==='audio'?'au micro':'à la caméra')+' refusé. Vérifiez les autorisations du site et du navigateur dans les paramètres de l’appareil.';
+    return kind==='screen'?(androidBrowser()?'Partage d’écran refusé ou indisponible sur ce navigateur Android. Utilisez un ordinateur pour partager votre écran. Le micro et la caméra restent inchangés.':'Partage d’écran refusé ou annulé. Autorisez la capture dans le sélecteur du navigateur. Le micro et la caméra restent inchangés.'):'Accès '+(kind==='audio'?'au micro':'à la caméra')+' refusé. Vérifiez les autorisations du site et du navigateur dans les paramètres de l’appareil.';
   }
   if(e?.name==='NotFoundError')return kind==='screen'?'Aucune source de partage disponible.':kind==='audio'?'Aucun microphone disponible.':'Aucune caméra disponible.';
   if(e?.name==='NotReadableError')return 'Périphérique indisponible : vérifiez qu’une autre application ne l’utilise pas.';
@@ -441,7 +443,7 @@ async function media(kind,button){
     else{
       if(!navigator.mediaDevices?.getUserMedia)throw Error('Accès au média indisponible.');
       if(kind==='audio')prepareAudioContext();
-      const stream=await navigator.mediaDevices.getUserMedia(kind==='audio'?{audio:true}:{video:{width:{ideal:640},height:{ideal:360},frameRate:{ideal:20,max:30}}});
+      const stream=await navigator.mediaDevices.getUserMedia(kind==='audio'?{audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}}:{video:{width:{ideal:640},height:{ideal:360},frameRate:{ideal:20,max:30}}});
       const t=kind==='audio'?stream.getAudioTracks()[0]:stream.getVideoTracks()[0];if(current!==session){stream.getTracks().forEach(x=>x.stop());return;}
       if(!t||t.readyState!=='live'){stream.getTracks().forEach(x=>x.stop());throw new DOMException('No live track','NotFoundError');}
       if(kind==='audio'){audio=t;startMicMeter();}else camera=t;
@@ -456,7 +458,7 @@ $('screen').onclick=async()=>{
     if(screen){screen.stop();screen=null;}
     else{
       if(!navigator.mediaDevices?.getDisplayMedia)throw Error('Partage d’écran non pris en charge par ce navigateur.');
-      const s=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});
+      const s=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:15,max:30}},audio:false});
       if(current!==session){s.getTracks().forEach(x=>x.stop());return;}
       const t=s.getVideoTracks()[0];if(!t||t.readyState!=='live'){s.getTracks().forEach(x=>x.stop());throw new DOMException('No live track','NotFoundError');}
       screen=t;t.onended=()=>{if(screen===t){screen=null;syncLocal();}};

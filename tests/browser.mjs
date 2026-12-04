@@ -63,7 +63,12 @@ try{
       return native.call(this,destination,...args);
     };
   });
+  await host.evaluate(()=>{
+    const capture=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia=constraints=>{if(constraints.audio)window.requestedAudioConstraints=constraints.audio;return capture(constraints);};
+  });
   await host.locator('#mic').click();
+  assert.deepEqual(await host.evaluate(()=>window.requestedAudioConstraints),{echoCancellation:true,noiseSuppression:true,autoGainControl:true});
   await host.waitForFunction(()=>Number(document.getElementById('micLevel').value)>0,{},{timeout:20000});
   assert.equal(await host.locator('#listen').count(),0);
   assert.equal(await host.locator('#localVideo').evaluate(v=>v.srcObject.getAudioTracks().length),0);
@@ -264,14 +269,38 @@ try{
   await expectHand(remoteBadge(host,'Invité'),'');
   await host.locator('#hand').click();
   await host.locator('#localHand').waitFor({state:'hidden',timeout:15000});
-  // A successful share uses an unmirrored local preview; the camera mirror returns afterwards.
+  // Simulated screen source, but actual transmission and decoding by the other browser.
+  // Distinguish shared pixels from the fake camera instead of testing only the local mirror.
   if(await host.locator('#screen').isEnabled()){
-    await host.evaluate(()=>{navigator.mediaDevices.getDisplayMedia=async()=>navigator.mediaDevices.getUserMedia({video:true});});
+    await host.evaluate(()=>{
+      navigator.mediaDevices.getDisplayMedia=async options=>{
+        window.requestedScreenOptions=options;
+        const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;
+        const ctx=canvas.getContext('2d');let n=0;
+        const draw=()=>{ctx.fillStyle=n++%2?'#f02020':'#d82020';ctx.fillRect(0,0,640,360);};
+        draw();window.testShareTimer=setInterval(draw,100);
+        return canvas.captureStream(15);
+      };
+    });
     await host.locator('#screen').click();
     await host.waitForFunction(()=>document.getElementById('screen').getAttribute('aria-pressed')==='true',{},{timeout:10000});
     assert.equal(await host.locator('#localVideo').evaluate(v=>getComputedStyle(v).transform),'none');
+    assert.equal(await host.evaluate(()=>window.requestedScreenOptions.audio),false);
+    async function waitSharedPixels(red){
+      await guest.waitForFunction(expected=>{
+        const video=document.querySelector('.peerTile video');
+        if(!video||video.paused||video.readyState<2||!video.videoWidth)return false;
+        const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+        const ctx=canvas.getContext('2d');ctx.drawImage(video,0,0,1,1);
+        const [r,g,b]=ctx.getImageData(0,0,1,1).data;
+        return (r>160&&g<85&&b<85)===expected;
+      },red,{timeout:30000});
+    }
+    await waitSharedPixels(true);
     await host.locator('#screen').click();
+    await host.evaluate(()=>clearInterval(window.testShareTimer));
     assert.equal(await host.locator('#localVideo').evaluate(v=>getComputedStyle(v).transform),'matrix(-1, 0, 0, 1, 0, 0)');
+    await waitSharedPixels(false);
   }
   // A refused screen capture must leave other media on and show a useful message.
   if(await host.locator('#screen').isEnabled()){
@@ -299,8 +328,16 @@ try{
   await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#micLevel').evaluate(el=>el.value),0);
   host.on('dialog',d=>d.accept());await host.locator('#close').click();
   await visible(host,'#lobby');await visible(guest,'#lobby');
+  // A browser with no capture API must not offer a nonfunctional control.
+  const unsupported=await contexts[1].newPage();
+  await unsupported.addInitScript(()=>{Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{value:undefined,configurable:true});});
+  await unsupported.goto(origin,{waitUntil:'domcontentloaded'});
+  assert.equal(await unsupported.locator('#screen').isDisabled(),true);
+  assert.equal(await unsupported.locator('#screenHint').evaluate(e=>e.hidden),false);
+  assert.match(await unsupported.locator('#screenHint').textContent(),/ordinateur/);
+  await unsupported.close();
   assert.deepEqual(errors,[]);
-  console.log('Browser smoke: two real WebRTC peers, bidirectional decoded video with independent remote audio and autoplay recovery, bidirectional data channel, media controls, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
+  console.log('Browser smoke: two real WebRTC peers, bidirectional decoded video with independent remote audio and autoplay recovery, bidirectional data channel, media controls, requested microphone echo/noise/gain processing, remote shared-screen pixels and camera restoration, unsupported capture detection, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{
   await browser?.close();
   if(server.exitCode===null){const exited=new Promise(r=>server.once('exit',r));try{process.kill(-server.pid,'SIGTERM');}catch{}await exited;}
