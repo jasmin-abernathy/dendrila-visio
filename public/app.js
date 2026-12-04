@@ -167,6 +167,7 @@ function updateTileLayout(){
   stage.dataset.peerCount=String(count);
   stage.dataset.layoutMode=layoutMode;
   stage.classList.toggle('has-peers',count>0);
+  stage.classList.toggle('large-group',count>=4);
   let slot=0,index=0;
   for(const [id,tile] of [['local',$('localTile')],...[...peers].map(([id,p])=>[id,p.tile.article])]){
     const main=!count||(layoutMode==='speaker'&&id===featuredId);
@@ -322,6 +323,30 @@ function activeVideo(){return screen||camera;}
 function currentTrack(kind){return kind==='audio'?audio:activeVideo();}
 // Like Galène, associate each outgoing track with a real, stable media stream.
 // Keep the two reserved sendrecv transceivers for our small peer-to-peer mesh.
+// Mesh uplink grows with room size. Apply a conservative per-peer ceiling in
+// experimental groups of five or more. Browser rejection never stops media.
+async function tuneVideoSender(p){
+  if(p.closed||p.pc.connectionState!=='connected')return;
+  const sender=p.pc.getSenders().find(s=>s.track?.kind==='video');
+  if(!sender||typeof sender.setParameters!=='function')return;
+  const large=peers.size>=4,sharing=sender.track===screen;
+  if(!large&&!p.qualityLimited)return;
+  const key=large?(sharing?'screen':'camera'):'normal';
+  if(p.qualityKey===key&&p.qualityTrack===sender.track)return;
+  try{
+    const params=sender.getParameters();
+    if(!params.encodings?.length)return;
+    for(const encoding of params.encodings){
+      if(large){encoding.maxBitrate=sharing?550000:300000;encoding.maxFramerate=sharing?10:15;}
+      else {delete encoding.maxBitrate;delete encoding.maxFramerate;}
+    }
+    await sender.setParameters(params);
+    p.qualityLimited=large;p.qualityKey=key;p.qualityTrack=sender.track;
+  }catch{/* Optional adaptation, not a media failure. */}
+}
+function tuneGroup(){
+  for(const p of peers.values())p.queue=p.queue.then(()=>tuneVideoSender(p)).catch(()=>{});
+}
 async function attachTracks(p){
   if(p.closed)return;
   const tracks=[audio,activeVideo()].filter(t=>t&&t.readyState==='live');
@@ -341,7 +366,7 @@ async function attachTracks(p){
   const results=await Promise.allSettled(jobs);
   p.sendProblem=results.some(r=>r.status==='rejected');
   if(p.sendProblem&&!p.closed)p.tile.state.textContent='Envoi média incomplet';
-  sendMediaState(p);
+  sendMediaState(p);await tuneVideoSender(p);
 }
 function transmit(p,kind,payload){
   if(!current||p.closed)return Promise.resolve();
@@ -482,7 +507,7 @@ function createPeer(info){
     resume();
   };
   pc.onicecandidate=e=>{if(e.candidate)transmit(p,'ice',e.candidate.toJSON());};
-  pc.onconnectionstatechange=()=>{const states={new:'Connexion…',connecting:'Connexion…',connected:'Connecté',disconnected:'Connexion interrompue',failed:'Connexion impossible — relais TURN peut-être nécessaire',closed:'Déconnecté'};p.tile.state.textContent=states[pc.connectionState]||pc.connectionState;};
+  pc.onconnectionstatechange=()=>{const states={new:'Connexion…',connecting:'Connexion…',connected:'Connecté',disconnected:'Connexion interrompue',failed:'Connexion impossible — relais TURN peut-être nécessaire',closed:'Déconnecté'};p.tile.state.textContent=states[pc.connectionState]||pc.connectionState;if(pc.connectionState==='connected')p.queue=p.queue.then(()=>tuneVideoSender(p)).catch(()=>{});};
   pc.ondatachannel=e=>{if(e.channel.label==='chat')bindChannel(p,e.channel);else if(e.channel.label==='media-state')bindMediaControl(p,e.channel);else e.channel.close();};
   if(current.peer<info.id){
     p.queue=p.queue.then(async()=>{
@@ -515,6 +540,7 @@ async function poll(){
   if(stopped||polling||!current)return;polling=true;const session=current,epoch=handEpoch;
   try{
     const data=await api('poll',{ack},session.token);if(stopped||current!==session)return;
+    const oldCount=peers.size;
     const ids=new Set(data.peers.filter(p=>p.id!==current.peer).map(p=>p.id));
     for(const id of peers.keys())if(!ids.has(id))removePeer(id);
     for(const info of data.peers)if(info.id!==current.peer&&!peers.has(info.id))createPeer(info);
@@ -527,7 +553,9 @@ async function poll(){
       if(current!==session||stopped)return;
       ack=Math.max(ack,s.id);
     }
-    failures=0;status(data.peers.length+' / 4 participants · '+(peers.size?'Salon ouvert':'En attente d’un invité')+(current.turnStatus==='unavailable'?' · Relais indisponible':''));
+    if(oldCount!==peers.size)tuneGroup();
+    const capacity=Number.isInteger(data.maxParticipants)&&data.maxParticipants>=2&&data.maxParticipants<=8?data.maxParticipants:4;
+    failures=0;status(data.peers.length+' / '+capacity+' participants · '+(peers.size?'Salon ouvert':'En attente d’un invité')+(current.turnStatus==='unavailable'?' · Relais indisponible':''));
   }catch(e){
     if(current!==session||stopped)return;
     if(e.status===401){error(e.message);reset(true);return;}

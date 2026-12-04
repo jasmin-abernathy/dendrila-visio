@@ -4,7 +4,7 @@ Prototype 0.1.0-alpha.1 de visioconférence privée sur hébergement mutualisé.
 
 ## Ce qui est implémenté
 
-- Salons privés de 4 personnes, invitation aléatoire de 256 bits placée dans le fragment URL (non envoyé par HTTP).
+- Salons privés de 4 personnes par défaut (2 à 8 configurables, 5 à 8 expérimentales), invitation aléatoire de 256 bits placée dans le fragment URL (non envoyé par HTTP).
 - Création réservée à un code organisateur configuré hors du webroot ; invités sans compte ; sessions individuelles et contrôle d'accès à chaque signal.
 - Connexions audio/vidéo en maillage, entrée micro/caméra coupés, activation indépendante, partage d'écran si le navigateur le permet.
 - Retour caméra local silencieux et en miroir (uniquement le rendu local, pas les flux transmis ni le partage d’écran), agrandi seul ; en réunion, la personne qui parle occupe la vignette principale et les autres sont empilés en bas à droite. Après 1,5 seconde de silence, retour automatique en grille : deux personnes côte à côte, trois sur deux lignes (la dernière sur toute la largeur), quatre en 2 × 2, y compris sur mobile. La parole doit être confirmée pour revenir au premier plan. La détection repose sur le niveau audio local de chaque piste (pas de reconnaissance vocale, pas d'envoi de mesures au serveur), avec confirmation du signal et temporisation des changements. Aucun retour audio local. Lecture manuelle si le navigateur bloque l’autoplay, indicateur local du niveau réellement capté par le micro (sans restitution audio locale). Le partage d’écran dépend du navigateur.
@@ -15,11 +15,23 @@ Prototype 0.1.0-alpha.1 de visioconférence privée sur hébergement mutualisé.
 
 ## Installation
 
+L’assistant en ligne de commande configure une nouvelle instance sans compte tiers imposé :
+
+```sh
+php tools/install.php /chemin/prive/visio https://visio.example.org --interactive
+```
+
+Choisir local/direct, STUN seul, Coturn (TURN REST), TURN existant ou Cloudflare facultatif. L’assistant demande la capacité (4 par défaut), les URL et, si nécessaire, les secrets via saisie non affichée sur terminal. Il ne remplace jamais une configuration existante. Il ne crée ni serveur TURN ni abonnement, et ne vérifie pas à lui seul le transit média. Sans `--interactive`, installation locale/directe et capacité 4, comme auparavant. Pour une instance existante, modifier uniquement sa configuration privée après sauvegarde. Ne jamais déposer ces fichiers dans un DocumentRoot.
+
 1. Cloner le dépôt dans un répertoire privé (par exemple ~/apps/dendrila-visio), définir le DocumentRoot sur son sous-répertoire public/ ou ne synchroniser que public/ vers le DocumentRoot existant. Ne jamais publier le dépôt complet, private/, .git ou les tests. Préserver la configuration ACME existante.
 2. Copier private/config.example.php vers private/config.php. Configurer l'origine HTTPS exacte, un hash de code organisateur fort obtenu avec password_hash et un secret aléatoire de 32 octets minimum pour rate_secret. Garder la configuration et la base SQLite hors de tous les DocumentRoots ; droits 600 pour les fichiers privés et 700 pour le dossier. Si public/ est copié ailleurs, configurer DENDRILA_VISIO_CONFIG dans l'environnement PHP/Apache vers le fichier privé absolu. Ne pas ajouter de secret au dépôt.
 3. Vérifier PDO SQLite, la transmission de l'en-tête Authorization et les directives Apache (mod_rewrite, .htaccess autorisé). Le client appelle `/api`, réécrit en interne vers `api.php` sans modifier la méthode, le contenu ni l'authentification. Un GET anonyme retourne 405 JSON et un POST poll anonyme 401 JSON. Un WAF peut toujours refuser un POST légitime : ne pas désactiver les protections générales et ne pas assimiler un refus du frontal à une validation applicative. Tester que private/config.php et la base sont inaccessibles via HTTP. Vérifier HTTPS/SNI, le renouvellement existant, les assets et le marqueur de version.
 4. Si nécessaire, configurer un STUN et un TURN de confiance dans ice_servers selon RTCPeerConnection. Aucun TURN n'est installé par cette application. Pour un déploiement public durable, préférer des identifiants TURN temporaires ; une configuration statique doit être considérée comme connue par les invités.
 5. Intégrer le site à la synchronisation Git existante avec rattrapage 15 minutes ; ne déployer que public/, préserver le runtime, les éventuels fichiers de configuration et .well-known/acme-challenge. Faire un essai à deux appareils sur réseaux distincts avant ouverture.
+
+## Relais indépendant avec Coturn
+
+Configurer Coturn sur une machine adaptée, avec authentification `use-auth-secret` et `static-auth-secret`, sans accès anonyme ; limiter la bande passante, les destinations de relais et les allocations, protéger les certificats et surveiller les ressources. Dans la configuration PHP privée, définir `turn_provider` à `coturn`, `coturn.urls` aux URL TURN/TURNS et `coturn.shared_secret` au secret partagé (au moins 32 caractères). Le backend génère un identifiant horodaté et un HMAC-SHA1 encodé en base64, valables 5 h, à chaque entrée autorisée. Le secret permanent ne quitte pas les serveurs. Ce mode n'effectue aucun appel à Cloudflare. Voir la [documentation Coturn](https://github.com/coturn/coturn/wiki/turnserver). Pour un TURN existant sans REST, `turn_provider => 'none'` et `ice_servers` acceptent les paramètres WebRTC ; des identifiants statiques sont visibles des invités, à limiter et renouveler.
 
 ## Relais Cloudflare TURN facultatif
 
@@ -39,11 +51,19 @@ Exécuter python3 tests/smoke.py (lance un PHP local et teste l'API sur une base
 
 ## Limites alpha
 
-Maillage 4 maximum, pas de SFU, pas de reprise automatique ICE, pas de salle d'attente ni de récupération du code organisateur. Les invitations sont des secrets partageables ; toute personne qui possède le lien peut rejoindre le salon s'il reste de la place. L'organisateur peut le fermer ; s'il quitte, les invités peuvent rester jusqu'à expiration. La purge physique du SQLite dépend des requêtes suivantes et une maintenance périodique est recommandée. Les adresses ICE/SDP sont temporairement visibles par le serveur et les navigateurs participants. WebRTC chiffre les flux en transit, sans authentification cryptographique indépendante du serveur ; ne pas présenter cette version comme une solution pour communications à haut risque. Pas de garantie de compatibilité tous réseaux. La licence envisagée est AGPL-3.0-or-later ; à confirmer avant publication externe.
+Maillage limité à 8 par garde-fou, 4 recommandé et par défaut ; au-delà de 4, grille étendue et vue orateur avec vignettes sous l’image, plafonds d'encodage best-effort par flux (300 kbit/s caméra, 550 kbit/s partage). Les tests à 8 vérifient la capacité et la disposition avec participants API simulés, pas huit flux réels. Pas de SFU, pas de reprise automatique ICE, pas de salle d'attente ni de récupération du code organisateur. Les invitations sont des secrets partageables ; toute personne qui possède le lien peut rejoindre le salon s'il reste de la place. L'organisateur peut le fermer ; s'il quitte, les invités peuvent rester jusqu'à expiration. La purge physique du SQLite dépend des requêtes suivantes et une maintenance périodique est recommandée. Les adresses ICE/SDP sont temporairement visibles par le serveur et les navigateurs participants. WebRTC chiffre les flux en transit, sans authentification cryptographique indépendante du serveur ; ne pas présenter cette version comme une solution pour communications à haut risque. Pas de garantie de compatibilité tous réseaux. La licence envisagée est AGPL-3.0-or-later ; à confirmer avant publication externe.
+
+## Feuille de route avant diffusion stable
+
+- Vérifier les échanges audio/vidéo sur appareils physiques et réseaux distincts, y compris TURN forcé, reconnexion ICE et codecs mobiles ; proposer un test de connectivité autonome dans l'assistant.
+- Finaliser l’installation guidée (vérifications serveur, test TURN authentifié, mise à niveau sans écrasement) et les documentations de maintenance, sauvegarde/purge, rotation des clés et déploiement générique.
+- Valider les performances de 6 à 8 participants réels sur mobile et PC ; adapter qualité et débit à la bande passante, CPU et pertes. Ne pas augmenter le défaut avant ces tests.
+- Étudier 10–12 participants seulement après mesures ; un SFU facultatif pour les grandes réunions, sans imposer de serveur permanent pour les petites.
+- Audit sécurité et confidentialité, compatibilité multi-navigateurs, licence AGPL-3.0-or-later à confirmer et fichier LICENSE à ajouter avant diffusion publique du dépôt. Ne pas confondre l'amont distribuable et l'instance privée de démonstration.
 
 ## Cible
 
-visio.advarp.org ; dépôt privé pendant les tests. Conserver le certificat et le sous-domaine déjà créés, sans réactiver Galène.
+Application indépendante, installable sur un hébergement PHP/SQLite compatible. L'instance de test visio.advarp.org a un dépôt de déploiement distinct.
 
 ## Outillage o2switch
 

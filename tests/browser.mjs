@@ -12,7 +12,7 @@ const port=sock.address().port;
 await new Promise(r=>sock.close(r));
 const origin='http://127.0.0.1:'+port, password='local-browser-test-only';
 const hash=execFileSync('php',['-r','echo password_hash($argv[1],PASSWORD_DEFAULT);',password],{encoding:'utf8'});
-const cfg={origin,password_hash:hash,rate_secret:'local-test-only',database:join(dir,'visio.sqlite'),ice_servers:[]};
+const cfg={origin,password_hash:hash,rate_secret:'local-test-only',database:join(dir,'visio.sqlite'),ice_servers:[],max_participants:8};
 const code=execFileSync('php',['-r','echo var_export(json_decode($argv[1],true),true);',JSON.stringify(cfg)],{encoding:'utf8'});
 const config=join(dir,'config.php');writeFileSync(config,'<?php return '+code+';');
 const server=spawn('php',['-S','127.0.0.1:'+port,'-t',resolve('public'),resolve('tests/router.php')],{env:{...process.env,DENDRILA_VISIO_CONFIG:config,PHP_CLI_SERVER_WORKERS:'4'},detached:true,stdio:['ignore','ignore','pipe']});
@@ -277,6 +277,33 @@ try{
   await dimensions(host,'mains-orateur');
   await speech(0,0.07,false);await checkLayout(3,'orateur-quatre-distant');
   await setSpeech(0,0);await checkGrid(3,'retour-grille-quatre');
+  // Experimental 8-seat layout with API-only extra guests; no claim of
+  // eight simultaneous physical video feeds or real-world capacity.
+  const extras=[];
+  for(let i=5;i<=8;i++)extras.push(await roomApi('join',{name:'Participant '+i,invite:key}));
+  await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='7'&&document.getElementById('connection').textContent.includes('8 / 8'),{},{timeout:20000});
+  async function checkLarge(mode){
+    await waitMode(mode);
+    for(const width of [320,375,390,430,768,1280]){
+      await host.setViewportSize({width,height:900});
+      const ok=await host.evaluate(()=>{
+        const tiles=[...document.querySelectorAll('#tiles .tile')];
+        return tiles.length===8&&tiles.every((t,i)=>{
+          const a=t.getBoundingClientRect();
+          return a.width>80&&a.height>=140&&tiles.slice(i+1).every(o=>{
+            const b=o.getBoundingClientRect();
+            return a.right<=b.left+1||b.right<=a.left+1||a.bottom<=b.top+1||b.bottom<=a.top+1;
+          });
+        });
+      });
+      assert(ok,'Large room tile overlap at '+width);
+    }
+    await dimensions(host,'groupe-huit-'+mode);
+  }
+  await checkLarge('grid');
+  await speech(0.06,0,true);await checkLarge('speaker');
+  await setSpeech(0,0);await waitMode('grid');
+  for(const extra of extras)await roomApi('leave',{},extra.token);
   await roomApi('leave',{},extra2.token);await roomApi('leave',{},extra1.token);
   await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='1',{},{timeout:20000});
   await expectHand(host.locator('#localHand'),'');

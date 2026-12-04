@@ -82,3 +82,28 @@
 .tiles.has-peers .featured.handRaised .tileState{max-width:100%;min-width:0;overflow-wrap:anywhere}
 
 #videoHelp{margin:0 0 1rem}#videoHelp summary{cursor:pointer}#videoReport{white-space:pre-line;overflow-wrap:anywhere;margin:.75rem 0 0}#repairVideo{max-width:100%}
+
+/* Experimental rooms above four: preserve every tile and use a compact
+   filmstrip below the speaker, rather than stacking seven tiny overlays. */
+.tiles.has-peers.large-group,
+.tiles.has-peers.large-group[data-layout-mode="grid"]{
+  height:auto;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+  grid-template-rows:none;grid-auto-rows:minmax(150px,auto);gap:.5rem;
+}
+.tiles.has-peers.large-group .tile{height:clamp(150px,25vh,240px);min-height:0;min-width:0}
+.tiles.has-peers.large-group[data-layout-mode="speaker"] .featured{
+  grid-column:1/-1;order:-1;height:clamp(260px,48vh,480px);
+}
+.tiles.has-peers.large-group .stacked{
+  position:relative;right:auto;bottom:auto;inset:auto;width:100%;height:clamp(150px,25vh,240px);
+  border:0;box-shadow:none;
+}
+.tiles.has-peers.large-group .stacked .tileLabel{order:-1;min-height:2rem;padding:.4rem .5rem}
+.tiles.has-peers.large-group .stacked.handRaised .tileLabel{padding-right:2.35rem}
+.tiles.has-peers.large-group .stacked .tileState{display:none}
+@media(max-width:900px){
+  .tiles.has-peers.large-group,.tiles.has-peers.large-group[data-layout-mode="grid"]{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:600px){
+  .tiles.has-peers.large-group,.tiles.has-peers.large-group[data-layout-mode="grid"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+}

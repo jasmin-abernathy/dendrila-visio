@@ -1,4 +1,4 @@
-import json, os, pathlib, socket, subprocess, tempfile, time, urllib.error, urllib.request
+import base64, hashlib, hmac, json, os, pathlib, socket, subprocess, tempfile, time, urllib.error, urllib.request
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 def free_port():
     with socket.socket() as s:
@@ -10,7 +10,10 @@ with tempfile.TemporaryDirectory() as d:
     origin=f'http://127.0.0.1:{port}'
     pwd='smoke-only-password'
     ph=subprocess.check_output(['php','-r','echo password_hash($argv[1],PASSWORD_DEFAULT);',pwd],text=True)
-    (p/'config.php').write_text('<?php return '+subprocess.check_output(['php','-r','echo var_export(json_decode($argv[1],true),true);',json.dumps({'origin':origin,'password_hash':ph,'rate_secret':'test-only-secret','database':str(p/'test.sqlite'),'ice_servers':[]})],text=True)+';')
+    cfg={'origin':origin,'password_hash':ph,'rate_secret':'test-only-secret','database':str(p/'test.sqlite'),'ice_servers':[]}
+    def configure():
+        (p/'config.php').write_text('<?php return '+subprocess.check_output(['php','-r','echo var_export(json_decode($argv[1],true),true);',json.dumps(cfg)],text=True)+';')
+    configure()
     env=dict(os.environ,DENDRILA_VISIO_CONFIG=str(p/'config.php'))
     server=subprocess.Popen(['php','-S',f'127.0.0.1:{port}','-t',str(ROOT/'public'),str(ROOT/'tests/router.php')],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def call(action, expected=200, token=None, extra_headers=None, **fields):
@@ -39,7 +42,7 @@ with tempfile.TemporaryDirectory() as d:
         call('create',403,name='Host',password=pwd,extra_headers={'Origin':'https://other.invalid'})
         h=call('create',name='Host',password=pwd)
         assert len(h['invite'])==64 and h['host']
-        assert h['iceServers']==[] and 'turnStatus' not in h
+        assert h['iceServers']==[] and 'turnStatus' not in h and h['maxParticipants']==4
         call('poll',401)
         call('join',404,name='Invalid',invite='a'*64)
         # An invalid opt-in must not contact a provider or break joining.
@@ -88,6 +91,29 @@ with tempfile.TemporaryDirectory() as d:
         call('poll',401,token=new['token'])
         call('join',404,name='Late',invite=h['invite'])
         call('close',token=h2['token'])
+        # Explicit capacity and Coturn credentials; the shared secret stays private.
+        shared='test-coturn-shared-secret-not-for-production'
+        cfg.update(max_participants=8,turn_provider='coturn',coturn={'urls':['turn:turn.example.invalid:3478?transport=udp'],'shared_secret':shared})
+        configure()
+        group=call('create',name='Group',password=pwd)
+        assert group['maxParticipants']==8 and group['turnStatus']=='ready'
+        guests=[call('join',name='Guest '+str(i),invite=group['invite']) for i in range(7)]
+        assert call('poll',token=group['token'])['maxParticipants']==8
+        assert len(call('poll',token=group['token'])['peers'])==8
+        call('join',409,name='Ninth',invite=group['invite'])
+        users=set()
+        for member in [group,*guests]:
+            assert shared not in json.dumps(member)
+            relay=member['iceServers'][0]
+            username=relay['username']
+            assert int(username.split(':')[0])>time.time()+14400
+            assert relay['credential']==base64.b64encode(hmac.new(shared.encode(),username.encode(),hashlib.sha1).digest()).decode()
+            users.add(username)
+        assert len(users)==8
+        call('close',token=group['token'])
+        cfg['max_participants']=9;configure()
+        call('poll',503)
+        cfg['max_participants']=4;configure()
         for target in ['/private/config.php','/.git/config','/test.sqlite']:
             try:
                 urllib.request.urlopen(origin+target,timeout=3)

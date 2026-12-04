@@ -52,13 +52,37 @@ function authenticate(PDO $db,int $now): array {
     if (!$p) reject(401,'Session expirée ou salon fermé.');
     return $p;
 }
+// Coturn REST authentication: temporary timestamp:user and base64 HMAC-SHA1.
+// No permanent shared secret is returned to the browser.
+function coturnIceServers(array $config,array $base): array {
+    try {
+        $turn=$config['coturn']??null;
+        $secret=$turn['shared_secret']??null;
+        $urls=$turn['urls']??null;
+        if (!is_string($secret)||strlen($secret)<32||strlen($secret)>512||!is_array($urls)||!array_is_list($urls)||!$urls||count($urls)>8)
+            throw new RuntimeException('Invalid Coturn configuration');
+        foreach($urls as $url){
+            if(!is_string($url)||!preg_match('~^turns?:(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]{1,5})?(?:\?transport=(?:udp|tcp))?$~iD',$url))
+                throw new RuntimeException('Invalid Coturn URL');
+        }
+        $username=(time()+18000).':'.bin2hex(random_bytes(16));
+        return ['iceServers'=>array_merge($base,[['urls'=>$urls,'username'=>$username,'credential'=>base64_encode(hash_hmac('sha1',$username,$secret,true))]]),'turnStatus'=>'ready'];
+    } catch (Throwable $e) {
+        error_log('Dendrila Visio: Coturn configuration unavailable');
+        return ['iceServers'=>$base,'turnStatus'=>'unavailable'];
+    }
+}
 // Optional managed TURN. A private key file explicitly opts this instance in.
 // Never expose or log the permanent key. Request credentials only after valid entry
 // and after releasing the SQLite write transaction.
 function entryIceServers(array $config,string $configReal): array {
     $base=$config['ice_servers']??[];
+    $provider=$config['turn_provider']??'auto';
+    if($provider==='coturn')return coturnIceServers($config,$base);
+    if($provider==='none')return ['iceServers'=>$base];
+    if(!in_array($provider,['auto','cloudflare'],true))return ['iceServers'=>$base,'turnStatus'=>'unavailable'];
     $file=dirname($configReal).'/cloudflare-turn.json';
-    if (!file_exists($file) && !is_link($file)) return ['iceServers'=>$base];
+    if (!file_exists($file) && !is_link($file)) return $provider==='cloudflare'?['iceServers'=>$base,'turnStatus'=>'unavailable']:['iceServers'=>$base];
     try {
         if (!is_file($file) || is_link($file) || realpath($file)!==$file || (fileperms($file)&0077)!==0 || filesize($file)>4096)
             throw new RuntimeException('Invalid private TURN file');
@@ -124,6 +148,8 @@ try {
     if (!is_file($path)) reject(503,'Service en cours de configuration.');
     $config=require $path;
     if (!is_array($config) || empty($config['password_hash']) || empty($config['rate_secret']) || empty($config['database'])) reject(503,'Configuration incomplète.');
+    $capacity=$config['max_participants']??4;
+    if(!is_int($capacity)||$capacity<2||$capacity>8)reject(503,'Capacité de salon incorrecte.');
     // Both config and database must be outside the public directory.
     $public=realpath(__DIR__);
     $private=realpath(dirname($config['database']));
@@ -182,7 +208,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             $old=row($db,'SELECT id,host FROM peers WHERE room=? AND auth=?',[$r['id'],digest($previous)]);
             if ($old) stmt($db,'DELETE FROM peers WHERE id=?',[$old['id']]);
         }
-        if ((int)stmt($db,'SELECT COUNT(*) FROM peers WHERE room=?',[$r['id']])->fetchColumn()>=4) reject(409,'Salon complet (4 personnes).');
+        if ((int)stmt($db,'SELECT COUNT(*) FROM peers WHERE room=?',[$r['id']])->fetchColumn()>=$capacity) reject(409,'Salon complet ('.$capacity.' personnes).');
         $result=addPeer($db,$r['id'],$name,$old?(int)$old['host']:0,$now)+['invite'=>$invite,'expires'=>(int)$r['expires'],'iceServers'=>$config['ice_servers']??[]];
     } else {
         $p=authenticate($db,$now);
@@ -228,6 +254,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
     }
     $db->exec('COMMIT'); $tx=false;
     if ($action==='create' || $action==='join') $result=array_replace($result,entryIceServers($config,$configReal));
+    if (in_array($action,['create','join','poll'],true)) $result['maxParticipants']=$capacity;
     respond(200,$result);
 } catch (ApiError $e) {
     if ($tx && $db) $db->exec('ROLLBACK');

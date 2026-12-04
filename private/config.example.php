@@ -2,7 +2,7 @@
 // Copy to config.php OUTSIDE the public webroot. Never commit config.php.
 // Generate password_hash with PHP password_hash($password,PASSWORD_DEFAULT).
 return [
-    'origin' => 'https://visio.advarp.org',
+    'origin' => 'https://visio.example.org',
     'password_hash' => '',
     'rate_secret' => '',
     'database' => __DIR__.'/visio.sqlite',
@@ -10,6 +10,12 @@ return [
     // TURN credentials included here are given to authorized room participants.
     // For internet use prefer a dedicated, time-limited credential service.
     'ice_servers' => [],
+    // 2–4 recommended; 5–8 experimental, never enabled by default.
+    'max_participants' => 4,
+    // 'auto' preserves compatibility with the optional Cloudflare key file.
+    // 'none' uses ice_servers only, 'coturn' uses temporary HMAC credentials.
+    'turn_provider' => 'auto',
+    // 'coturn' => ['urls'=>['turn:turn.example.org:3478?transport=udp','turns:turn.example.org:5349?transport=tcp'],'shared_secret'=>''],
     // Optional Cloudflare TURN: see README; create cloudflare-turn.json privately
     // beside this file (0600) only after accepting the provider's terms and costs.
 ];
