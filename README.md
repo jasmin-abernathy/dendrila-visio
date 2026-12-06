@@ -1,5 +1,9 @@
 # Dendrila Visio
 
+[![Licence AGPL-3.0-or-later](https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue)](LICENSE) · [Signaler une vulnérabilité](SECURITY.md)
+
+**Logiciel libre auto-hébergeable — version alpha.** Code source disponible pour l'usage, l'étude, la modification et la redistribution, dans les conditions de l'AGPL. Le dépôt ne contient aucune configuration d'instance réelle.
+
 Prototype 0.1.0-alpha.1 de visioconférence privée sur hébergement mutualisé. PHP 8.1+ avec PDO SQLite, HTTPS, JavaScript natif et WebRTC. Aucun WebSocket, daemon, Node.js ou CDN côté production.
 
 ## Ce qui est implémenté
@@ -27,7 +31,7 @@ Choisir local/direct, STUN seul, Coturn (TURN REST), TURN existant ou Cloudflare
 2. Copier private/config.example.php vers private/config.php. Configurer l'origine HTTPS exacte, un hash de code organisateur fort obtenu avec password_hash et un secret aléatoire de 32 octets minimum pour rate_secret. Garder la configuration et la base SQLite hors de tous les DocumentRoots ; droits 600 pour les fichiers privés et 700 pour le dossier. Si public/ est copié ailleurs, configurer DENDRILA_VISIO_CONFIG dans l'environnement PHP/Apache vers le fichier privé absolu. Ne pas ajouter de secret au dépôt.
 3. Vérifier PDO SQLite, la transmission de l'en-tête Authorization et les directives Apache (mod_rewrite, .htaccess autorisé). Le client appelle `/api`, réécrit en interne vers `api.php` sans modifier la méthode, le contenu ni l'authentification. Un GET anonyme retourne 405 JSON et un POST poll anonyme 401 JSON. Un WAF peut toujours refuser un POST légitime : ne pas désactiver les protections générales et ne pas assimiler un refus du frontal à une validation applicative. Tester que private/config.php et la base sont inaccessibles via HTTP. Vérifier HTTPS/SNI, le renouvellement existant, les assets et le marqueur de version.
 4. Si nécessaire, configurer un STUN et un TURN de confiance dans ice_servers selon RTCPeerConnection. Aucun TURN n'est installé par cette application. Pour un déploiement public durable, préférer des identifiants TURN temporaires ; une configuration statique doit être considérée comme connue par les invités.
-5. Intégrer le site à la synchronisation Git existante avec rattrapage 15 minutes ; ne déployer que public/, préserver le runtime, les éventuels fichiers de configuration et .well-known/acme-challenge. Faire un essai à deux appareils sur réseaux distincts avant ouverture.
+5. Pour les mises à jour, voir [le guide de déploiement générique](docs/deployment.md). Ne déployer que `public/`, préserver le stockage et la configuration privés ainsi que `.well-known/acme-challenge`. Faire un essai à deux appareils sur réseaux distincts avant ouverture.
 
 ## Relais indépendant avec Coturn
 
@@ -51,7 +55,7 @@ Exécuter python3 tests/smoke.py (lance un PHP local et teste l'API sur une base
 
 ## Limites alpha
 
-Maillage limité à 8 par garde-fou, 4 recommandé et par défaut ; au-delà de 4, grille étendue et vue orateur avec vignettes sous l’image, plafonds d'encodage best-effort par flux (300 kbit/s caméra, 550 kbit/s partage). Les tests à 8 vérifient la capacité et la disposition avec participants API simulés, pas huit flux réels. Pas de SFU, pas de reprise automatique ICE, pas de salle d'attente ni de récupération du code organisateur. Les invitations sont des secrets partageables ; toute personne qui possède le lien peut rejoindre le salon s'il reste de la place. L'organisateur peut le fermer ; s'il quitte, les invités peuvent rester jusqu'à expiration. La purge physique du SQLite dépend des requêtes suivantes et une maintenance périodique est recommandée. Les adresses ICE/SDP sont temporairement visibles par le serveur et les navigateurs participants. WebRTC chiffre les flux en transit, sans authentification cryptographique indépendante du serveur ; ne pas présenter cette version comme une solution pour communications à haut risque. Pas de garantie de compatibilité tous réseaux. La licence envisagée est AGPL-3.0-or-later ; à confirmer avant publication externe.
+Maillage limité à 8 par garde-fou, 4 recommandé et par défaut ; au-delà de 4, grille étendue et vue orateur avec vignettes sous l’image, plafonds d'encodage best-effort par flux (300 kbit/s caméra, 550 kbit/s partage). Les tests à 8 vérifient la capacité et la disposition avec participants API simulés, pas huit flux réels. Pas de SFU, pas de reprise automatique ICE, pas de salle d'attente ni de récupération du code organisateur. Les invitations sont des secrets partageables ; toute personne qui possède le lien peut rejoindre le salon s'il reste de la place. L'organisateur peut le fermer ; s'il quitte, les invités peuvent rester jusqu'à expiration. La purge physique du SQLite dépend des requêtes suivantes et une maintenance périodique est recommandée. Les adresses ICE/SDP sont temporairement visibles par le serveur et les navigateurs participants. WebRTC chiffre les flux en transit, sans authentification cryptographique indépendante du serveur ; ne pas présenter cette version comme une solution pour communications à haut risque. Pas de garantie de compatibilité tous réseaux.
 
 ## Feuille de route avant diffusion stable
 
@@ -59,12 +63,16 @@ Maillage limité à 8 par garde-fou, 4 recommandé et par défaut ; au-delà de 
 - Finaliser l’installation guidée (vérifications serveur, test TURN authentifié, mise à niveau sans écrasement) et les documentations de maintenance, sauvegarde/purge, rotation des clés et déploiement générique.
 - Valider les performances de 6 à 8 participants réels sur mobile et PC ; adapter qualité et débit à la bande passante, CPU et pertes. Ne pas augmenter le défaut avant ces tests.
 - Étudier 10–12 participants seulement après mesures ; un SFU facultatif pour les grandes réunions, sans imposer de serveur permanent pour les petites.
-- Audit sécurité et confidentialité, compatibilité multi-navigateurs, licence AGPL-3.0-or-later à confirmer et fichier LICENSE à ajouter avant diffusion publique du dépôt. Ne pas confondre l'amont distribuable et l'instance privée de démonstration.
+- Audit sécurité et confidentialité indépendant et compatibilité multi-navigateurs avant une version stable. Le code publié en alpha ne constitue pas une garantie de sécurité ou de conformité réglementaire.
 
-## Cible
+## Déploiement et exploitation
 
-Application indépendante, installable sur un hébergement PHP/SQLite compatible. L'instance de test visio.advarp.org a un dépôt de déploiement distinct.
+Dendrila Visio est indépendant de l'hébergeur : chaque opérateur administre sa propre instance, conserve sa configuration et son stockage en dehors du webroot, et choisit ses éventuels relais. Les scripts propres à une instance ne font pas partie de cette distribution. Voir [le guide de déploiement](docs/deployment.md).
 
-## Outillage o2switch
+## Licence et contributions
 
-Le script CLI tools/install.php initialise une configuration privée et un code organisateur aléatoire sans les exposer dans les logs. tools/deploy-o2switch.sh est limité au DocumentRoot de visio.advarp.org, préserve les fichiers existants, utilise une clé de lecture dédiée et vérifie les assets HTTPS. Examiner le dry-run/inventaire et les règles locales avant la première installation. L'autorisation GitHub de la clé et l'inscription au contrôleur de synchronisation sont des opérations d'infrastructure distinctes.
+Copyright © 2026 les contributeurs de Dendrila Visio. Dendrila Visio est distribué sous la licence [GNU AGPL version 3 ou ultérieure](LICENSE), identifiant SPDX `AGPL-3.0-or-later`. La licence MIT de Galène et son attribution sont conservées dans [NOTICE.md](NOTICE.md). Les outils de développement et les services externes restent soumis à leurs propres licences et conditions.
+
+Les contributions sont bienvenues via les issues et pull requests, sous la même licence. Utilisez des données fictives dans les exemples et les tests. Ne publiez ni identifiants, ni invitations réelles, ni journaux contenant des données personnelles. Pour les vulnérabilités, suivez [SECURITY.md](SECURITY.md).
+
+Si vous exploitez une instance modifiée accessible sur un réseau, proposez aux utilisateurs le code source correspondant à la version réellement exécutée, conformément à l'article 13 de l'AGPL. Adaptez au besoin le lien « Code source » de l'interface : il doit mener au code correspondant, y compris vos modifications, et non uniquement à l'amont non modifié.
