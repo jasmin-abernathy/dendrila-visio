@@ -2,6 +2,10 @@
 
 Cette documentation ne dépend d'aucun compte d'hébergement particulier.
 
+## Archive d'installation
+
+La [page des versions](https://github.com/jasmin-abernathy/dendrila-visio/releases) fournit un ZIP dédié et son fichier `SHA256SUMS.txt`. Vérifiez l'intégrité avec `sha256sum -c SHA256SUMS.txt` dans le dossier contenant le ZIP. Extrayez l'archive dans un dossier non public ; seul `public/` doit être servi par le serveur web. `VERSION.txt` identifie le commit source exact. N'écrasez jamais la configuration ou le stockage d'une installation existante.
+
 ## Installation initiale
 
 1. Prévoir PHP 8.1+ avec PDO SQLite, HTTPS, un serveur web capable de transmettre Authorization et de réécrire la route /api vers api.php. L'extension cURL n'est requise que pour le relais Cloudflare facultatif.

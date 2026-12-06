@@ -1,0 +1,94 @@
+name: Installation ZIP
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - '.github/workflows/package-release.yml'
+      - 'tools/build-install-zip.py'
+      - 'tools/publish-install-zip.py'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag (vX.Y.Z or vX.Y.Z-alpha.N / beta.N / rc.N)
+        required: true
+        default: v0.1.0-alpha.1
+permissions:
+  contents: read
+concurrency:
+  group: visio-installation-release
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.repository == 'jasmin-abernathy/dendrila-visio'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || 'v0.1.0-alpha.1' }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUESTED_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]]
+          git rev-parse --verify "refs/tags/$REQUESTED_TAG^{commit}"
+          echo "tag=$REQUESTED_TAG" >> "$GITHUB_OUTPUT"
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite, curl
+          coverage: none
+      - env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 tools/build-install-zip.py --tag "$TAG" --output dist
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          python3 -m zipfile -e dist/dendrila-visio-install.zip "$RUNNER_TEMP/visio-install"
+          root="$RUNNER_TEMP/visio-install/dendrila-visio"
+          mkdir "$root/tests"
+          for file in install.py smoke.py router.php; do
+            git show "refs/tags/$TAG:tests/$file" > "$root/tests/$file"
+          done
+          cd "$root"
+          php -l public/api.php
+          php -l private/config.example.php
+          php -l tools/install.php
+          node --check public/app.js
+          python3 tests/install.py
+          python3 tests/smoke.py
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: installation-zip
+          path: |
+            dist/dendrila-visio-install.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: installation-zip
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.package.outputs.tag }}
+        run: python3 tools/publish-install-zip.py --tag "$TAG" --output dist

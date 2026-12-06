@@ -6,6 +6,16 @@
 
 Prototype 0.1.0-alpha.1 de visioconférence privée sur hébergement mutualisé. PHP 8.1+ avec PDO SQLite, HTTPS, JavaScript natif et WebRTC. Aucun WebSocket, daemon, Node.js ou CDN côté production.
 
+## Télécharger et installer
+
+<!-- installation-download:start -->
+[**Télécharger Dendrila Visio — v0.1.0-alpha.1 (ZIP d'installation)**](https://github.com/jasmin-abernathy/dendrila-visio/releases/download/v0.1.0-alpha.1/dendrila-visio-install.zip) · [SHA-256](https://github.com/jasmin-abernathy/dendrila-visio/releases/download/v0.1.0-alpha.1/SHA256SUMS.txt)
+<!-- installation-download:end -->
+
+[Autres versions et notes de publication](https://github.com/jasmin-abernathy/dendrila-visio/releases).
+
+L'archive d'installation contient les fichiers publics, l'assistant CLI, la configuration d'exemple et la documentation. Décompressez-la **hors de la racine web**, lancez l'assistant et publiez uniquement le dossier `public/`. Aucun secret, fichier SQLite d'instance ou dépendance Node.js n'est inclus. Consultez [le guide de déploiement](docs/deployment.md) pour les prérequis et les mises à jour.
+
 ## Ce qui est implémenté
 
 - Salons privés de 4 personnes par défaut (2 à 8 configurables, 5 à 8 expérimentales), invitation aléatoire de 256 bits placée dans le fragment URL (non envoyé par HTTP).
