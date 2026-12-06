@@ -41,11 +41,18 @@ def publish(tag, output):
     digest = hashlib.sha256(files[0].read_bytes()).hexdigest()
     if files[1].read_text(encoding="ascii") != digest + "  " + ARCHIVE + "\n":
         raise SystemExit("Invalid archive checksum")
-    release = next((r for r in releases() if r["tag_name"] == tag), None)
+    published = releases()
+    release = next((r for r in published if r["tag_name"] == tag), None)
     if release is None:
+        # Keep release-specific changes, not just a generic installation description.
+        earlier = [(version(r["tag_name"]), r["tag_name"]) for r in published
+                   if not r["draft"] and r.get("published_at") and version(r["tag_name"]) is not None
+                   and version(r["tag_name"]) < version(tag)]
         args = ["release", "create", tag, "--repo", REPO, "--verify-tag",
-                "--title", "Dendrila Visio " + tag,
+                "--title", "Dendrila Visio " + tag, "--generate-notes",
                 "--notes", "Archive d'installation PHP/SQLite et somme SHA-256. Consultez le README et le guide de déploiement. Quatre participants recommandés, cinq à huit expérimentaux. Aucun secret d'instance inclus."]
+        if earlier:
+            args += ["--notes-start-tag", max(earlier)[1]]
         if "-" in tag:
             args += ["--prerelease", "--latest=false"]
         gh(*args, *map(str, files))
