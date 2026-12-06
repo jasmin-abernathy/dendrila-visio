@@ -1,6 +1,6 @@
 <?php
 declare(strict_types=1);
-// Dendrila Visio 0.1.0-alpha.1 - API HTTP/JSON, no persistent worker.
+// Dendrila Visio 0.1.0-alpha.2 - API HTTP/JSON, no persistent worker.
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
@@ -176,12 +176,17 @@ CREATE TABLE IF NOT EXISTS hand_queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,peer
 CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY AUTOINCREMENT,src TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,dst TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,kind TEXT NOT NULL,payload TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS signals_dst ON signals(dst,id);
 CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NULL,n INTEGER NOT NULL);");
-    $now=time();
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
-    stmt($db,'DELETE FROM rooms WHERE expires<=?',[$now]);
-    stmt($db,'DELETE FROM peers WHERE seen<?',[$now-120]);
+    $now=time();
+    // Expire the entire room if its organizer has been inactive for 120 seconds.
+    // Preserve the host token during that grace period so a reload can restore it.
+    stmt($db,'DELETE FROM rooms WHERE expires<=? OR NOT EXISTS (SELECT 1 FROM peers WHERE peers.room=rooms.id AND host=1 AND seen>?)',[$now,$now-120]);
+    stmt($db,'DELETE FROM peers WHERE host=0 AND seen<=?',[$now-120]);
     stmt($db,'DELETE FROM signals WHERE created<?',[$now-180]);
     stmt($db,'DELETE FROM attempts WHERE until<=?',[$now]);
+    // Expiration must survive an invalid/expired poll or join that rolls back the action.
+    $db->exec('COMMIT'); $tx=false;
+    $db->exec('BEGIN IMMEDIATE'); $tx=true;
     if ($action==='create') {
         // Count all creation attempts, committing before password verification.
         $bucket=hash_hmac('sha256',$_SERVER['REMOTE_ADDR']??'unknown',$config['rate_secret']);
@@ -246,7 +251,9 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             stmt($db,'INSERT INTO signals(src,dst,kind,payload,created) VALUES(?,?,?,?,?)',[$id,$dst,$kind,json_encode($payload,JSON_THROW_ON_ERROR),$now]);
             $result=['ok'=>true];
         } elseif ($action==='leave') {
-            stmt($db,'DELETE FROM peers WHERE id=?',[$id]); $result=['ok'=>true];
+            if ((int)$p['host']) stmt($db,'DELETE FROM rooms WHERE id=?',[$room]);
+            else stmt($db,'DELETE FROM peers WHERE id=?',[$id]);
+            $result=['ok'=>true];
         } elseif ($action==='close') {
             if (!(int)$p['host']) reject(403,'Action réservée à l’organisateur.');
             stmt($db,'DELETE FROM rooms WHERE id=?',[$room]); $result=['ok'=>true];

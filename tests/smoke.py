@@ -1,4 +1,4 @@
-import base64, hashlib, hmac, json, os, pathlib, socket, subprocess, tempfile, time, urllib.error, urllib.request
+import base64, hashlib, hmac, json, os, pathlib, socket, sqlite3, subprocess, tempfile, time, urllib.error, urllib.request
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 def free_port():
     with socket.socket() as s:
@@ -90,7 +90,49 @@ with tempfile.TemporaryDirectory() as d:
         call('close',token=h['token'])
         call('poll',401,token=new['token'])
         call('join',404,name='Late',invite=h['invite'])
-        call('close',token=h2['token'])
+        # A reload within the grace period preserves organizer authority.
+        visitor=call('join',name='Visitor',invite=h2['invite'])
+        with sqlite3.connect(cfg['database']) as db:
+            db.execute('UPDATE peers SET seen=? WHERE id=?',(int(time.time())-60,h2['peer']))
+        resumed=call('join',name='Host reloaded',invite=h2['invite'],previous=h2['token'])
+        assert resumed['host'] and resumed['room']==h2['room']
+        call('poll',401,token=h2['token'])
+        assert len(call('poll',token=visitor['token'])['peers'])==2
+        # Guest inactivity must not close the room.
+        with sqlite3.connect(cfg['database']) as db:
+            db.execute('UPDATE peers SET seen=? WHERE id=?',(int(time.time())-121,visitor['peer']))
+        call('poll',401,token=visitor['token'])
+        assert len(call('poll',token=resumed['token'])['peers'])==1
+        visitor=call('join',name='Visitor again',invite=h2['invite'])
+        call('hand',token=visitor['token'],raised=True)
+        call('signal',token=visitor['token'],to=resumed['peer'],kind='offer',payload={'type':'offer','sdp':'v=0'})
+        call('leave',token=resumed['token'])
+        call('poll',401,token=visitor['token'])
+        call('join',404,name='Late',invite=h2['invite'])
+        with sqlite3.connect(cfg['database']) as db:
+            assert db.execute('SELECT COUNT(*) FROM rooms WHERE id=?',(h2['room'],)).fetchone()[0]==0
+            assert db.execute('SELECT COUNT(*) FROM peers WHERE room=?',(h2['room'],)).fetchone()[0]==0
+            assert db.execute('SELECT COUNT(*) FROM hand_queue WHERE peer=?',(visitor['peer'],)).fetchone()[0]==0
+            assert db.execute('SELECT COUNT(*) FROM signals WHERE src=?',(visitor['peer'],)).fetchone()[0]==0
+        # Simulate closing the organizer's tab / losing the network without waiting.
+        abandoned=call('create',name='Absent host',password=pwd)
+        waiting=call('join',name='Waiting guest',invite=abandoned['invite'])
+        with sqlite3.connect(cfg['database']) as db:
+            db.execute('UPDATE peers SET seen=? WHERE id=?',(int(time.time())-121,abandoned['peer']))
+        call('poll',401,token=waiting['token'])
+        with sqlite3.connect(cfg['database']) as db:
+            assert db.execute('SELECT COUNT(*) FROM rooms WHERE id=?',(abandoned['room'],)).fetchone()[0]==0
+        call('join',404,name='Late',invite=abandoned['invite'],previous=abandoned['token'])
+        # Legacy orphan rooms must be removed, even on a rejected join.
+        orphan=call('create',name='Legacy host',password=pwd)
+        orphan_guest=call('join',name='Legacy guest',invite=orphan['invite'])
+        with sqlite3.connect(cfg['database']) as db:
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('DELETE FROM peers WHERE id=?',(orphan['peer'],))
+        call('join',404,name='Late',invite=orphan['invite'])
+        with sqlite3.connect(cfg['database']) as db:
+            assert db.execute('SELECT COUNT(*) FROM rooms WHERE id=?',(orphan['room'],)).fetchone()[0]==0
+        call('poll',401,token=orphan_guest['token'])
         # Explicit capacity and Coturn credentials; the shared secret stays private.
         shared='test-coturn-shared-secret-not-for-production'
         cfg.update(max_participants=8,turn_provider='coturn',coturn={'urls':['turn:turn.example.invalid:3478?transport=udp'],'shared_secret':shared})
@@ -120,7 +162,7 @@ with tempfile.TemporaryDirectory() as d:
                 raise AssertionError('Private file accessible: '+target)
             except urllib.error.HTTPError as e:
                 assert e.code==404
-        print('HTTP smoke: access, invitations, isolation, signal ACK, authenticated hand queue ordering/isolation/rejoin/leave, capacity, reload, close, private files OK')
+        print('HTTP smoke: access, invitations, isolation, signal ACK, authenticated hand queue ordering/isolation/rejoin/leave, capacity, organizer reload and leave, guest inactivity, host timeout, orphan purge, cascade, close, private files OK')
     finally:
         server.terminate()
         server.wait(timeout=5)

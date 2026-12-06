@@ -388,8 +388,15 @@ try{
   assert.equal(await host.locator('#localHand').isVisible(),false);
   await host.locator('#cam').click();assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
   await host.locator('#mic').click();assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#micLevel').evaluate(el=>el.value),0);
-  host.on('dialog',d=>d.accept());await host.locator('#close').click();
+  // A guest may rejoin after leaving; the organizer's leave closes every session.
+  await guest.locator('#enter').click();await visible(guest,'#meeting');
+  await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='1',{},{timeout:20000});
+  assert.equal(await host.locator('#leave').innerText(),'Terminer la réunion');
+  host.on('dialog',d=>d.accept());await host.locator('#leave').click();
   await visible(host,'#lobby');await visible(guest,'#lobby');
+  assert.match(await guest.locator('#error').innerText(),/salon fermé/);
+  assert.equal(await guest.evaluate(()=>location.hash),'');
+  assert.equal(await guest.locator('#tiles').getAttribute('data-peer-count'),'0');
   // A browser with no capture API must not offer a nonfunctional control.
   const unsupported=await contexts[1].newPage();
   await unsupported.addInitScript(()=>{Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{value:undefined,configurable:true});});

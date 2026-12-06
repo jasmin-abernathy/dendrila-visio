@@ -10,6 +10,8 @@ let featuredId='local', candidateId=null, candidateSince=0, lastSpeakerSwitch=0,
 let layoutMode='grid', silenceSince=null;
 let handQueue=[], handPending=false, handEpoch=0;
 let videoHealthTimer=0;
+let sessionWatchdog=0,lastServerContact=0;
+const SESSION_TIMEOUT_MS=120000;
 const VIDEO_REPAIR_DELAY=3000, VIDEO_REPAIR_INTERVAL=5000, VIDEO_REPAIR_MAX=2;
 const SPEECH_RMS=0.008, SPEECH_CONFIRM_MS=450, SPEAKER_HOLD_MS=1200, SPEAKER_DOMINANCE=1.35, SILENCE_GRID_MS=1500;
 function mediaError(message){$('mediaError').textContent=message||'';$('mediaError').hidden=!message;}
@@ -151,8 +153,8 @@ $('entry').addEventListener('submit',async e=>{
   try{
     current=invitePattern.test(key)?await api('join',{name,invite:key,previous:prior?.invite===key?prior.token:''},null):await api('create',{name,password:$('password').value},null);
     current.name=name;resetHands();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite));
-    $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('close').hidden=!current.host;
-    stopped=false;ack=0;failures=0;updateTileLayout();startSpeakerTracking();startVideoHealth();status('Recherche des participants…');poll();
+    $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('close').hidden=!current.host;$('leave').textContent=current.host?'Terminer la réunion':'Quitter';
+    stopped=false;ack=0;failures=0;startSessionWatchdog();updateTileLayout();startSpeakerTracking();startVideoHealth();status('Recherche des participants…');poll();
   }catch(e){error(e.message);}finally{$('enter').disabled=false;}
 });
 // Keep all video elements and their MediaStreams mounted; only the layout changes.
@@ -556,6 +558,7 @@ async function poll(){
   if(stopped||polling||!current)return;polling=true;const session=current,epoch=handEpoch;
   try{
     const data=await api('poll',{ack},session.token);if(stopped||current!==session)return;
+    lastServerContact=Date.now();
     const oldCount=peers.size;
     const ids=new Set(data.peers.filter(p=>p.id!==current.peer).map(p=>p.id));
     for(const id of peers.keys())if(!ids.has(id))removePeer(id);
@@ -628,16 +631,30 @@ $('screen').onclick=async()=>{
 $('play').onclick=()=>{prepareAudioContext();resumeRemoteMedia();};
 $('copy').onclick=async()=>{if(!current)return;const link=inviteUrl(current.invite);try{await navigator.clipboard.writeText(link);status('Invitation copiée. Partagez-la uniquement avec vos invités.');}catch{window.prompt('Copiez le lien d’invitation :',link);}};
 $('chatForm').addEventListener('submit',e=>{e.preventDefault();const text=$('message').value.trim();if(!text||text.length>1000)return;let sent=0;for(const p of peers.values()){if(p.channel?.readyState==='open'&&p.channel.bufferedAmount<65536){try{p.channel.send(text);sent++;}catch{}}}if(sent){addChat('Vous',text);$('message').value='';}else error('Aucun participant connecté pour recevoir le message.');});
+function startSessionWatchdog(){
+  clearInterval(sessionWatchdog);lastServerContact=Date.now();
+  // WebRTC media is peer-to-peer. Do not retain it indefinitely if signaling is lost.
+  sessionWatchdog=setInterval(()=>{
+    if(current&&!stopped&&Date.now()-lastServerContact>=SESSION_TIMEOUT_MS){
+      error('Connexion au serveur perdue depuis deux minutes. La réunion est interrompue.');reset(true);
+    }
+  },1000);
+}
 function reset(clearHash){
-  stopped=true;clearTimeout(timer);stopSpeakerTracking();stopVideoHealth();for(const id of peers.keys())removePeer(id);
+  stopped=true;clearTimeout(timer);clearInterval(sessionWatchdog);sessionWatchdog=0;stopSpeakerTracking();stopVideoHealth();for(const id of peers.keys())removePeer(id);
   for(const t of [audio,camera,screen])t?.stop();audio=camera=screen=null;syncLocal();current=null;ack=0;store(null);updateTileLayout();resetHands();
   if(audioContext){void audioContext.close().catch(()=>{});audioContext=null;}mediaError('');$('messages').replaceChildren();$('meeting').hidden=true;$('lobby').hidden=false;$('play').hidden=true;
   if(clearHash){history.replaceState(null,'',location.pathname);}$('name').focus();configureLobby();
 }
 async function leave(close=false){
-  if(!current)return;if(close&&!window.confirm('Fermer la réunion pour tous les participants ?'))return;
-  const old=current;try{await api(close?'close':'leave',{},old.token);}catch(e){error(e.message);if(close)return;}reset(close);
+  if(!current||stopped)return;
+  const old=current,endsRoom=Boolean(old.host);
+  if(endsRoom&&!window.confirm('Terminer la réunion pour tous les participants ?'))return;
+  // Stop polling and disconnect local media immediately, even if the request fails.
+  stopped=true;clearTimeout(timer);reset(endsRoom);
+  try{await api(close?'close':'leave',{},old.token,true);}
+  catch(e){if(!current&&e.status!==401)error(endsRoom?'Réunion quittée. Si le serveur n’a pas reçu la fermeture, le salon expirera après deux minutes sans activité de l’organisateur.':e.message);}
 }
 $('leave').onclick=()=>leave();$('close').onclick=()=>leave(true);
 // Keep the short-lived peer token in sessionStorage so a reload can replace its old session.
-// Abandoned peers and all associated queued signals expire automatically on the server.
+// The server closes the room when the organizer has been absent for 120 seconds.
