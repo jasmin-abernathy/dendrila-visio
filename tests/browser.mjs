@@ -378,7 +378,8 @@ try{
   await setSpeech(0,0);await waitMode('grid');
   for(const extra of extras)await roomApi('leave',{},extra.token);
   await roomApi('leave',{},extra2.token);await roomApi('leave',{},extra1.token);
-  await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='1',{},{timeout:20000});
+  await Promise.all([host,guest].map(page=>page.waitForFunction(
+    ()=>document.getElementById('tiles').dataset.peerCount==='1',{},{timeout:20000})));
   await expectHand(host.locator('#localHand'),'');
   await expectHand(remoteBadge(host,'Invité'),'');
   await host.locator('#hand').click();
