@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
-<link rel="stylesheet" href="style.css?v=0.1.0-a16">
-<script src="app.js?v=0.1.0-a17" defer></script>
+<link rel="stylesheet" href="style.css?v=0.1.0-a18">
+<script src="app.js?v=0.1.0-a18" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -17,6 +17,28 @@
   <p class="eyebrow">Un espace de rencontre indépendant</p>
   <h1 id="welcome">Votre réunion, simplement.</h1>
   <p id="intro">Créez un salon privé ou rejoignez une invitation. Aucun compte n’est nécessaire pour les invités.</p>
+  <details id="deviceTest">
+    <summary>Tester mon matériel</summary>
+    <div class="settingActions">
+      <button id="testMic" type="button" aria-pressed="false">Tester le micro</button>
+      <button id="testCam" type="button" aria-pressed="false">Tester la caméra</button>
+      <button id="testSound" type="button">Jouer un son</button>
+    </div>
+    <div class="deviceFields">
+      <label id="micChoice" hidden>Microphone<select id="micDevice"></select></label>
+      <label id="camChoice" hidden>Caméra<select id="camDevice"></select></label>
+      <label id="soundChoice" hidden>Sortie audio<select id="soundDevice"></select></label>
+    </div>
+    <div id="testMeter" class="micCheck" hidden>
+      <label for="testLevel">Niveau du son capté</label>
+      <meter id="testLevel" min="0" max="100" low="20" high="90" optimum="60"></meter>
+      <p class="muted" id="testMeterStatus"></p>
+    </div>
+    <video id="testPreview" autoplay muted playsinline hidden aria-label="Retour caméra local"></video>
+    <audio id="testTone" hidden></audio>
+    <p id="deviceStatus" class="muted" role="status"></p>
+  </details>
+  <p id="meetingEnded" class="muted" role="status" hidden></p>
   <form id="entry">
     <label for="name">Prénom ou pseudonyme</label><input id="name" maxlength="60" autocomplete="nickname" required>
     <div id="hostFields"><label for="password">Code organisateur</label><input id="password" type="password" autocomplete="current-password"></div>
@@ -27,7 +49,17 @@
   <p class="notice">Les flux audio et vidéo passent directement entre les navigateurs si possible. Certains réseaux nécessitent un relais TURN configuré par l’hébergeur. Ce prototype n’est pas destiné aux communications sensibles.</p>
 </section>
 <section id="meeting" hidden>
-  <div class="meetingHead"><div><p class="eyebrow">Salon privé</p><h1>Réunion en cours</h1><p id="connection" role="status">Connexion…</p><p id="speakerInfo" class="muted" hidden>Au premier plan : <strong id="speakerName"></strong> · sélection automatique</p></div><div><button id="play" class="primary" type="button" hidden>Activer la lecture</button><button id="copy" type="button">Copier l’invitation</button><button id="close" class="danger" type="button" hidden>Fermer le salon</button></div></div>
+  <div class="meetingHead"><div><p class="eyebrow">Salon privé</p><h1>Réunion en cours</h1><p id="connection" role="status">Connexion…</p><p id="speakerInfo" class="muted" hidden>Au premier plan : <strong id="speakerName"></strong><span id="speakerMode"></span></p></div><div><button id="play" class="primary" type="button" hidden>Activer la lecture</button><button id="share" type="button" hidden>Partager l’invitation</button><button id="copy" type="button">Copier l’invitation</button><button id="lock" type="button" aria-pressed="false" hidden>Verrouiller les entrées</button></div></div>
+  <p id="inviteStatus" class="muted" role="status"></p>
+  <div id="networkHelp" class="networkHelp" hidden><p id="networkStatus" role="status"></p><button id="retryNetwork" type="button" hidden>Relancer la connexion</button></div>
+  <details id="viewSettings" class="viewSettings">
+    <summary>Affichage et connexion<span id="viewSummary"></span></summary>
+    <div class="deviceFields">
+      <label>Affichage<select id="viewMode"><option value="auto">Automatique</option><option value="grid">Grille</option><option value="screen">Épingler le partage d’écran</option><optgroup id="pinOptions" label="Épingler une personne"></optgroup></select></label>
+      <label>Qualité de connexion<select id="videoMode"><option value="all">Vidéo et audio</option><option value="slides">Audio et partage d’écran</option><option value="audio">Audio seul</option></select></label>
+    </div>
+    <p id="viewStatus" class="muted" role="status"></p>
+  </details>
   <div id="tiles" class="tiles" data-peer-count="0" data-layout-mode="grid"><article id="localTile" class="tile localTile featured"><video id="localVideo" autoplay muted playsinline></video><span id="localHand" class="handBadge" role="img" hidden></span><button id="playLocal" type="button" class="previewPlay" aria-label="Afficher mon retour caméra" hidden>Afficher</button><div class="tileLabel"><span id="localName" class="tileName">Vous</span><span class="miniName" aria-hidden="true">Vous</span><span id="localState" class="tileState">Micro et caméra coupés</span></div></article></div>
   <div class="toolbar" aria-label="Contrôles de réunion">
     <button id="mic" aria-pressed="false" type="button">Micro désactivé</button>
@@ -37,6 +69,7 @@
     <button id="speakerResume" type="button" hidden>Activer la détection de parole</button>
     <button id="leave" class="danger" type="button">Quitter</button>
   </div>
+  <div id="handQueue" class="handQueue" hidden><strong>File de parole</strong><ol id="handNames"></ol></div>
   <p id="handStatus" class="sr" role="status" aria-live="polite"></p>
   <p id="handError" class="mediaError" role="alert" hidden></p>
   <p id="screenHint" class="muted" hidden>Le partage d’écran n’est pas disponible dans ce navigateur. Utilisez un navigateur compatible sur ordinateur.</p>
@@ -52,5 +85,5 @@
 </section>
 <p id="error" role="alert" hidden></p>
 </main>
-<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique · 0.1.0-alpha.2 · <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
+<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.2 · build a18</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
 </body></html>

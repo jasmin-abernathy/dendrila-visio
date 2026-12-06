@@ -75,11 +75,25 @@ with tempfile.TemporaryDirectory() as d:
         assert call('poll',token=h['token'])['signals']==signals
         assert call('poll',token=h['token'],ack=signals[0]['id'])['signals']==[]
         assert call('poll',token=h2['token'])['signals']==[]
+        initiator, responder=sorted([h,g],key=lambda peer:peer['peer'])
+        call('signal',400,token=initiator['token'],to=responder['peer'],kind='restart',payload={})
+        call('signal',token=responder['token'],to=initiator['peer'],kind='restart',payload={})
+        restart=call('poll',token=initiator['token'])['signals'][-1]
+        assert restart['kind']=='restart' and restart['payload']==[]
+        call('poll',token=initiator['token'],ack=restart['id'])
+        call('lock',403,token=g['token'],locked=True)
+        call('lock',400,token=h['token'],locked=1)
+        assert call('lock',token=h['token'],locked=True)['locked'] is True
+        assert call('poll',token=g['token'])['locked'] is True
+        assert call('poll',token=h2['token'])['locked'] is False
+        call('join',409,name='Locked out',invite=h['invite'],previous=h2['token'])
+        assert call('lock',token=h['token'],locked=False)['locked'] is False
         a=call('join',name='Third',invite=h['invite'])
         b=call('join',name='Fourth',invite=h['invite'])
         call('join',409,name='Fifth',invite=h['invite'])
         assert call('poll',token=a['token'])['hands']==[h['peer'],g['peer']]
         assert call('hand',token=a['token'],raised=True)['hands']==[h['peer'],g['peer'],a['peer']]
+        call('lock',token=h['token'],locked=True)
         new=call('join',name='Guest reloaded',invite=h['invite'],previous=g['token'])
         call('poll',401,token=g['token'])
         assert len(call('poll',token=new['token'])['peers'])==4
@@ -88,14 +102,16 @@ with tempfile.TemporaryDirectory() as d:
         assert len(call('poll',token=new['token'])['peers'])==3
         assert call('poll',token=new['token'])['hands']==[h['peer']]
         call('close',token=h['token'])
-        call('poll',401,token=new['token'])
+        assert call('poll',401,token=new['token'])['error']=='L’organisateur a terminé la réunion.'
         call('join',404,name='Late',invite=h['invite'])
         # A reload within the grace period preserves organizer authority.
         visitor=call('join',name='Visitor',invite=h2['invite'])
         with sqlite3.connect(cfg['database']) as db:
             db.execute('UPDATE peers SET seen=? WHERE id=?',(int(time.time())-60,h2['peer']))
+        call('lock',token=h2['token'],locked=True)
         resumed=call('join',name='Host reloaded',invite=h2['invite'],previous=h2['token'])
-        assert resumed['host'] and resumed['room']==h2['room']
+        assert resumed['host'] and resumed['room']==h2['room'] and resumed['locked']
+        call('lock',token=resumed['token'],locked=False)
         call('poll',401,token=h2['token'])
         assert len(call('poll',token=visitor['token'])['peers'])==2
         # Guest inactivity must not close the room.
@@ -107,7 +123,7 @@ with tempfile.TemporaryDirectory() as d:
         call('hand',token=visitor['token'],raised=True)
         call('signal',token=visitor['token'],to=resumed['peer'],kind='offer',payload={'type':'offer','sdp':'v=0'})
         call('leave',token=resumed['token'])
-        call('poll',401,token=visitor['token'])
+        assert call('poll',401,token=visitor['token'])['error']=='L’organisateur a terminé la réunion.'
         call('join',404,name='Late',invite=h2['invite'])
         with sqlite3.connect(cfg['database']) as db:
             assert db.execute('SELECT COUNT(*) FROM rooms WHERE id=?',(h2['room'],)).fetchone()[0]==0
@@ -162,7 +178,7 @@ with tempfile.TemporaryDirectory() as d:
                 raise AssertionError('Private file accessible: '+target)
             except urllib.error.HTTPError as e:
                 assert e.code==404
-        print('HTTP smoke: access, invitations, isolation, signal ACK, authenticated hand queue ordering/isolation/rejoin/leave, capacity, organizer reload and leave, guest inactivity, host timeout, orphan purge, cascade, close, private files OK')
+        print('HTTP smoke: access, invitations, isolation, signal ACK and restart, room lock, authenticated hand queue ordering/isolation/rejoin/leave, capacity, organizer reload and leave, guest inactivity, host timeout, orphan purge, cascade, close, private files OK')
     finally:
         server.terminate()
         server.wait(timeout=5)

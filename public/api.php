@@ -48,9 +48,19 @@ function handQueue(PDO $db,string $room): array {
 function authenticate(PDO $db,int $now): array {
     $auth=$_SERVER['HTTP_AUTHORIZATION']??$_SERVER['REDIRECT_HTTP_AUTHORIZATION']??'';
     if (!preg_match('/^Bearer ([a-f0-9]{64})$/D',$auth,$m)) reject(401,'Session manquante.');
-    $p=row($db,'SELECT p.*,r.expires FROM peers p JOIN rooms r ON r.id=p.room WHERE p.auth=? AND r.expires>?',[digest($m[1]),$now]);
-    if (!$p) reject(401,'Session expirée ou salon fermé.');
+    $digest=digest($m[1]);
+    $p=row($db,'SELECT p.*,r.expires FROM peers p JOIN rooms r ON r.id=p.room WHERE p.auth=? AND r.expires>?',[$digest,$now]);
+    if (!$p) {
+        if (row($db,'SELECT auth FROM ended_sessions WHERE auth=? AND expires>?',[$digest,$now]))
+            reject(401,'L’organisateur a terminé la réunion.');
+        reject(401,'Session expirée ou salon fermé.');
+    }
     return $p;
+}
+function endRoom(PDO $db,string $room,int $now): void {
+    // Let connected guests distinguish a deliberate end from a lost connection.
+    stmt($db,'INSERT INTO ended_sessions(auth,expires) SELECT auth,? FROM peers WHERE room=? AND host=0',[$now+120,$room]);
+    stmt($db,'DELETE FROM rooms WHERE id=?',[$room]);
 }
 // Coturn REST authentication: temporary timestamp:user and base64 HMAC-SHA1.
 // No permanent shared secret is returned to the browser.
@@ -175,6 +185,9 @@ CREATE INDEX IF NOT EXISTS peers_room ON peers(room);
 CREATE TABLE IF NOT EXISTS hand_queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,peer TEXT UNIQUE NOT NULL REFERENCES peers(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY AUTOINCREMENT,src TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,dst TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,kind TEXT NOT NULL,payload TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS signals_dst ON signals(dst,id);
+CREATE TABLE IF NOT EXISTS locked_rooms(room TEXT PRIMARY KEY NOT NULL REFERENCES rooms(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS ended_sessions(auth TEXT PRIMARY KEY NOT NULL,expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS ended_sessions_expires ON ended_sessions(expires);
 CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NULL,n INTEGER NOT NULL);");
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
     $now=time();
@@ -184,6 +197,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
     stmt($db,'DELETE FROM peers WHERE host=0 AND seen<=?',[$now-120]);
     stmt($db,'DELETE FROM signals WHERE created<?',[$now-180]);
     stmt($db,'DELETE FROM attempts WHERE until<=?',[$now]);
+    stmt($db,'DELETE FROM ended_sessions WHERE expires<=?',[$now]);
     // Expiration must survive an invalid/expired poll or join that rolls back the action.
     $db->exec('COMMIT'); $tx=false;
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
@@ -213,6 +227,8 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             $old=row($db,'SELECT id,host FROM peers WHERE room=? AND auth=?',[$r['id'],digest($previous)]);
             if ($old) stmt($db,'DELETE FROM peers WHERE id=?',[$old['id']]);
         }
+        if (!$old && row($db,'SELECT room FROM locked_rooms WHERE room=?',[$r['id']]))
+            reject(409,'L’organisateur a verrouillé les entrées.');
         if ((int)stmt($db,'SELECT COUNT(*) FROM peers WHERE room=?',[$r['id']])->fetchColumn()>=$capacity) reject(409,'Salon complet ('.$capacity.' personnes).');
         $result=addPeer($db,$r['id'],$name,$old?(int)$old['host']:0,$now)+['invite'=>$invite,'expires'=>(int)$r['expires'],'iceServers'=>$config['ice_servers']??[]];
     } else {
@@ -239,10 +255,17 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         } elseif ($action==='signal') {
             $dst=keyfield($a,'to',32); $kind=field($a,'kind',12); $payload=$a['payload']??null;
             if ($dst===$id || !row($db,'SELECT id FROM peers WHERE id=? AND room=?',[$dst,$room])) reject(404,'Participant absent.');
-            if (!is_array($payload) || !in_array($kind,['offer','answer','ice'],true)) reject(400,'Signal invalide.');
+            if (!is_array($payload) || !in_array($kind,['offer','answer','ice','restart'],true)) reject(400,'Signal invalide.');
             if ($kind==='offer' || $kind==='answer') {
                 if (($payload['type']??null)!==$kind || !is_string($payload['sdp']??null) || strlen($payload['sdp'])>60000) reject(400,'Description invalide.');
+                $offerUfrag=$payload['offerUfrag']??null;
                 $payload=['type'=>$kind,'sdp'=>$payload['sdp']];
+                if ($kind==='answer' && is_string($offerUfrag) && preg_match('~^[a-zA-Z0-9+/]{4,256}$~D',$offerUfrag))
+                    $payload['offerUfrag']=$offerUfrag;
+            } elseif ($kind==='restart') {
+                // Only the peer that does not make offers may request a new offer.
+                if (strcmp($id,$dst)<=0) reject(400,'Demande de reprise invalide.');
+                $payload=[];
             } else {
                 if (!is_string($payload['candidate']??null) || strlen($payload['candidate'])>4096) reject(400,'Candidat invalide.');
                 $payload=array_intersect_key($payload,array_flip(['candidate','sdpMid','sdpMLineIndex','usernameFragment']));
@@ -250,14 +273,25 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             if ((int)stmt($db,'SELECT COUNT(*) FROM signals WHERE src=? AND dst=?',[$id,$dst])->fetchColumn()>=160) reject(429,'Trop de signaux en attente.');
             stmt($db,'INSERT INTO signals(src,dst,kind,payload,created) VALUES(?,?,?,?,?)',[$id,$dst,$kind,json_encode($payload,JSON_THROW_ON_ERROR),$now]);
             $result=['ok'=>true];
+        } elseif ($action==='lock') {
+            if (!(int)$p['host']) reject(403,'Action réservée à l’organisateur.');
+            $locked=$a['locked']??null;
+            if (!is_bool($locked)) reject(400,'État de verrouillage invalide.');
+            if ($locked) stmt($db,'INSERT OR IGNORE INTO locked_rooms(room) VALUES(?)',[$room]);
+            else stmt($db,'DELETE FROM locked_rooms WHERE room=?',[$room]);
+            $result=['locked'=>$locked];
         } elseif ($action==='leave') {
-            if ((int)$p['host']) stmt($db,'DELETE FROM rooms WHERE id=?',[$room]);
+            if ((int)$p['host']) endRoom($db,$room,$now);
             else stmt($db,'DELETE FROM peers WHERE id=?',[$id]);
             $result=['ok'=>true];
         } elseif ($action==='close') {
             if (!(int)$p['host']) reject(403,'Action réservée à l’organisateur.');
-            stmt($db,'DELETE FROM rooms WHERE id=?',[$room]); $result=['ok'=>true];
+            endRoom($db,$room,$now); $result=['ok'=>true];
         } else reject(400,'Action inconnue.');
+    }
+    if (in_array($action,['create','join','poll'],true)) {
+        $roomId=$result['room']??$room;
+        $result['locked']=(bool)row($db,'SELECT room FROM locked_rooms WHERE room=?',[$roomId]);
     }
     $db->exec('COMMIT'); $tx=false;
     if ($action==='create' || $action==='join') $result=array_replace($result,entryIceServers($config,$configReal));

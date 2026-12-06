@@ -12,7 +12,7 @@ const port=sock.address().port;
 await new Promise(r=>sock.close(r));
 const origin='http://127.0.0.1:'+port, password='local-browser-test-only';
 const hash=execFileSync('php',['-r','echo password_hash($argv[1],PASSWORD_DEFAULT);',password],{encoding:'utf8'});
-const cfg={origin,password_hash:hash,rate_secret:'local-test-only',database:join(dir,'visio.sqlite'),ice_servers:[],max_participants:8};
+const cfg={origin,password_hash:hash,rate_secret:'local-test-only',database:join(dir,'visio.sqlite'),ice_servers:JSON.parse(process.env.VISIO_TEST_ICE_SERVERS||'[]'),max_participants:8};
 const code=execFileSync('php',['-r','echo var_export(json_decode($argv[1],true),true);',JSON.stringify(cfg)],{encoding:'utf8'});
 const config=join(dir,'config.php');writeFileSync(config,'<?php return '+code+';');
 const server=spawn('php',['-S','127.0.0.1:'+port,'-t',resolve('public'),resolve('tests/router.php')],{env:{...process.env,DENDRILA_VISIO_CONFIG:config,PHP_CLI_SERVER_WORKERS:'4'},detached:true,stdio:['ignore','ignore','pipe']});
@@ -24,8 +24,16 @@ try{
   let ready=false;
   for(let i=0;i<80;i++){try{ready=(await fetch(origin)).ok;if(ready)break;}catch{}await new Promise(r=>setTimeout(r,100));}
   assert(ready,'PHP failed to start');
-  browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required','--no-proxy-server']});
+  browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||undefined,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required','--no-proxy-server']});
   const contexts=await Promise.all([browser.newContext({permissions:['camera','microphone']}),browser.newContext({permissions:['camera','microphone']})]);
+  for(const context of contexts)await context.addInitScript(forceRelay=>{
+    const Native=window.RTCPeerConnection;
+    window.RTCPeerConnection=class extends Native{
+      constructor(options){
+        super(forceRelay?{...options,iceTransportPolicy:'relay'}:options);
+      }
+    };
+  },Boolean(process.env.VISIO_TEST_ICE_SERVERS));
   const [host,guest]=await Promise.all(contexts.map(c=>c.newPage()));
   const errors=[];for(const p of [host,guest])p.on('pageerror',e=>errors.push(String(e)));
   const visible=(page,id)=>page.locator(id).waitFor({state:'visible',timeout:30000});
@@ -40,8 +48,17 @@ try{
     }
   }
   await host.goto(origin,{waitUntil:'domcontentloaded'});await dimensions(host,'lobby');
+  await host.locator('#deviceTest summary').click();
+  await host.locator('#testCam').click();
+  await host.locator('#testMic').click();
+  await host.waitForFunction(()=>document.getElementById('testPreview').videoWidth>0&&document.getElementById('testLevel').value>0);
+  await host.evaluate(()=>{window.previewUnderTest=document.getElementById('testPreview').srcObject.getVideoTracks()[0];});
+  await dimensions(host,'device-test');
+  await host.locator('#testSound').click();
+  await host.getByText('Son de test joué.').waitFor();
+
   await host.locator('#name').fill('Organisateur');await host.locator('#password').fill(password);await host.locator('#enter').click();
-  await visible(host,'#meeting');assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
+  await visible(host,'#meeting');assert.equal(await host.evaluate(()=>window.previewUnderTest.readyState),'ended');assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
   async function buttonColors(page,id,active){
     const button=page.locator(id);
     assert.equal(await button.getAttribute('aria-pressed'),String(active));
@@ -95,6 +112,41 @@ try{
   await guest.goto(invite,{waitUntil:'domcontentloaded'});assert.equal(await guest.locator('#hostFields').isVisible(),false);
   await guest.locator('#name').fill('Invité');await guest.locator('#enter').click();await visible(guest,'#meeting');
   await Promise.all([host,guest].map(p=>p.waitForFunction(()=>document.querySelector('#tiles').children.length===2&&!document.querySelector('#send').disabled,{},{timeout:30000})));
+  if(process.env.VISIO_TEST_ICE_SERVERS)await Promise.all([host,guest].map(page=>page.waitForFunction(()=>[...peers.values()][0]?.health?.route==='relay')));
+  await host.locator('#lock').click();
+  await host.locator('#lock[aria-pressed=true]').waitFor();
+  const lateGuest=await contexts[1].newPage();
+  await lateGuest.goto(invite);
+  await lateGuest.locator('#name').fill('En retard');
+  await lateGuest.locator('#enter').click();
+  await lateGuest.getByText('L’organisateur a verrouillé les entrées.').waitFor();
+  await lateGuest.close();
+  await host.locator('#lock').click();
+  await host.locator('#lock[aria-pressed=false]').waitFor();
+  assert.equal(await guest.locator('#lock').isVisible(),false);
+  await host.locator('#viewSettings summary').click();
+  await host.locator('#viewMode').selectOption({label:'Grille'});
+  assert.equal(await host.locator('#tiles').getAttribute('data-layout-mode'),'grid');
+  await host.locator('#viewMode').selectOption({label:'Invité'});
+  await host.locator('.peerTile.featured').waitFor();
+  await host.locator('#viewMode').selectOption('auto');
+  await host.locator('#viewSettings summary').click();
+  // Inject the mobile failure notification, then use real WebRTC SDP/ICE to recover.
+  const offerSide=await host.evaluate(()=>current.peer<[...peers.keys()][0])?host:guest;
+  const answerSide=offerSide===host?guest:host;
+  const ufrag=page=>page.evaluate(()=>[...peers.values()][0]?.pc.localDescription?.sdp.match(/a=ice-ufrag:([^\r\n]+)/)?.[1]);
+  const before=await ufrag(offerSide);
+  await answerSide.evaluate(()=>{
+    const peer=[...peers.values()][0], pc=peer.pc;
+    Object.defineProperty(pc,'iceConnectionState',{get:()=> 'failed',configurable:true});
+    pc.oniceconnectionstatechange();
+  });
+  await offerSide.waitForFunction(before=>{
+    const pc=[...peers.values()][0]?.pc;
+    return pc?.signalingState==='stable'&&pc.localDescription?.sdp.match(/a=ice-ufrag:([^\r\n]+)/)?.[1]!==before;
+  },before,{timeout:30000});
+  await answerSide.evaluate(()=>{delete [...peers.values()][0].pc.iceConnectionState;});
+
   async function checkLayout(count,phase){
     await host.waitForFunction(n=>document.getElementById('tiles').dataset.peerCount===String(n)&&document.getElementById('tiles').dataset.layoutMode==='speaker',count,{timeout:20000});
     for(const width of [320,375,390,430,768,1280]){
@@ -358,6 +410,18 @@ try{
         return (r>160&&g<85&&b<85)===expected;
       },red,{timeout:30000});
     }
+    await guest.locator('#viewSettings summary').click();
+    await guest.locator('#videoMode').selectOption('slides');
+    await guest.locator('#viewMode').selectOption('screen');
+    await guest.locator('.peerTile.featured').waitFor();
+    await waitSharedPixels(true);
+    await guest.locator('#videoMode').selectOption('audio');
+    await guest.locator('.peerTile.videoSuppressed').waitFor();
+    await host.waitForFunction(()=>[...peers.values()][0]?.pc.getSenders().every(sender=>sender.track?.kind!=='video'));
+    assert.equal(await host.evaluate(()=>[...peers.values()][0].pc.getSenders().some(sender=>sender.track?.kind==='audio')),true);
+    await guest.locator('#videoMode').selectOption('all');
+    await guest.locator('#viewMode').selectOption('auto');
+    await guest.locator('#viewSettings summary').click();
     await waitSharedPixels(true);
     await host.locator('#screen').click();
     await host.evaluate(()=>clearInterval(window.testShareTimer));
@@ -391,10 +455,11 @@ try{
   // A guest may rejoin after leaving; the organizer's leave closes every session.
   await guest.locator('#enter').click();await visible(guest,'#meeting');
   await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='1',{},{timeout:20000});
-  assert.equal(await host.locator('#leave').innerText(),'Terminer la réunion');
+  assert.equal(await host.locator('#leave').innerText(),'Terminer pour tout le monde');
+  assert.equal(await host.getByRole('button',{name:'Fermer le salon',exact:true}).count(),0);
   host.on('dialog',d=>d.accept());await host.locator('#leave').click();
   await visible(host,'#lobby');await visible(guest,'#lobby');
-  assert.match(await guest.locator('#error').innerText(),/salon fermé/);
+  assert.equal(await guest.locator('#meetingEnded').innerText(),'L’organisateur a terminé la réunion.');
   assert.equal(await guest.evaluate(()=>location.hash),'');
   assert.equal(await guest.locator('#tiles').getAttribute('data-peer-count'),'0');
   // A browser with no capture API must not offer a nonfunctional control.
