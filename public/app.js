@@ -312,10 +312,9 @@ function displayedSource(){
 function updateViewFeedback(){
   const hints=[];
   if(viewMode==='screen'&&!displayedSource())hints.push(videoMode==='audio'?'Sélectionnez « Audio et partage d’écran » pour voir une présentation.':'En attente d’un partage d’écran.');
-  if(videoMode!=='all'&&camera)hints.push('Votre caméra est en pause tant que ce mode est actif.');
-  if(videoMode==='slides')hints.push('Seuls le son et les partages d’écran autorisés sont transmis.');
-  if(videoMode==='audio')hints.push('Seul le son est transmis.');
-  $('viewStatus').textContent=hints.join(' ');
+  if(videoMode!=='all'&&camera)hints.push('L’image de votre caméra reste visible uniquement pour vous.');
+  const feedback=hints.join(' ');
+  if($('viewStatus').textContent!==feedback)$('viewStatus').textContent=feedback;
   $('viewSummary').textContent=videoMode==='all'?'':' · '+$('videoMode').selectedOptions[0].textContent;
 }
 $('viewMode').onchange=()=>{
@@ -913,9 +912,12 @@ function syncLocal(){
   }
   if(!audio)stopMicMeter();
   $('mic').setAttribute('aria-pressed',String(!!audio));$('mic').textContent=audio?'Micro activé':'Micro désactivé';
-  $('cam').setAttribute('aria-pressed',String(!!camera));$('cam').textContent=camera?'Caméra activée':'Caméra désactivée';
+  const cameraButton=$('cam'), previewOnly=Boolean(camera&&videoMode!=='all');
+  cameraButton.setAttribute('aria-pressed',String(!!camera));
+  cameraButton.classList.toggle('previewOnly',previewOnly);
+  cameraButton.textContent=previewOnly?'Caméra en aperçu':camera?'Caméra activée':'Caméra désactivée';
   $('screen').setAttribute('aria-pressed',String(!!screen));$('screen').textContent=screen?'Arrêter le partage':'Partager l’écran';
-  $('localState').textContent=[audio?'Micro activé':'Micro coupé',screen?(videoMode==='audio'?'Partage en pause':'Écran partagé'):camera?(videoMode==='all'?'Caméra activée':'Caméra en pause'):'Caméra coupée'].join(' · ');
+  $('localState').textContent=[audio?'Micro activé':'Micro coupé',screen?(videoMode==='audio'?'Partage en pause':'Écran partagé'):camera?(videoMode==='all'?'Caméra activée':'Caméra en aperçu'):'Caméra coupée'].join(' · ');
   for(const p of peers.values())p.queue=p.queue.then(()=>attachTracks(p)).catch(()=>{p.tile.state.textContent='Média indisponible.';});
 }
 async function media(kind,button){

@@ -130,3 +130,6 @@ footer a{color:var(--green)}
 .handQueue ol{padding-inline-start:1.45rem;overflow-wrap:anywhere}
 #meetingEnded{border:1px solid var(--line);border-radius:.65rem;padding:.75rem}
 .tile.videoSuppressed video{visibility:hidden}
+
+#cam.previewOnly[aria-pressed="true"]{background:#ffedc8;border-color:#94600d;color:#482b00}
+#cam.previewOnly[aria-pressed="true"]:hover:not(:disabled){background:#ffe3aa}

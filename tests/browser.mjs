@@ -413,6 +413,7 @@ try{
     }
     await guest.locator('#viewSettings summary').click();
     await guest.locator('#videoMode').selectOption('slides');
+    assert.equal(await guest.locator('#cam').innerText(),'Caméra en aperçu');
     await guest.locator('#viewMode').selectOption('screen');
     await guest.locator('.peerTile.featured').waitFor();
     await waitSharedPixels(true);
