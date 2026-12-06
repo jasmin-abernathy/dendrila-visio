@@ -2,7 +2,7 @@
 // Copy to config.php OUTSIDE the public webroot. Never commit config.php.
 // Generate password_hash with PHP password_hash($password,PASSWORD_DEFAULT).
 return [
-    'origin' => 'https://visio.advarp.org',
+    'origin' => 'https://visio.example.org',
     // Optional isolated, fictional-only profile. Use a separate config, database
     // named resosoin-demo.sqlite and HTTPS origin on visio-demo.* (loopback for tests).
     'mode' => 'general',

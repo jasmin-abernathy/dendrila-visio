@@ -3,3 +3,21 @@
 /node_modules/
 /test-results/
 /playwright-report/
+
+/private/cloudflare-turn.json
+/private/organizer-bootstrap.txt
+/private/*.new
+/private/config.php.*
+# Local credentials and runtime; never version real instance data.
+.env
+.env.*
+!.env.example
+/private/*.db*
+/private/*.json
+/private/*.pem
+/private/*.key
+/private/*.log
+/private/*.bak
+/private/backups/
+*.p12
+*.pfx
