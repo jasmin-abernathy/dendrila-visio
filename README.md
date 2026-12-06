@@ -9,7 +9,7 @@ Prototype 0.1.0-alpha.2 de visioconférence privée sur hébergement mutualisé.
 ## Télécharger et installer
 
 <!-- installation-download:start -->
-[**Télécharger Dendrila Visio — v0.1.0-alpha.1 (ZIP d'installation)**](https://github.com/jasmin-abernathy/dendrila-visio/releases/download/v0.1.0-alpha.1/dendrila-visio-install.zip) · [SHA-256](https://github.com/jasmin-abernathy/dendrila-visio/releases/download/v0.1.0-alpha.1/SHA256SUMS.txt)
+[**Télécharger Dendrila Visio — v0.1.0-alpha.2 (ZIP d'installation)**](https://github.com/jasmin-abernathy/dendrila-visio/releases/download/v0.1.0-alpha.2/dendrila-visio-install.zip) · [SHA-256](https://github.com/jasmin-abernathy/dendrila-visio/releases/download/v0.1.0-alpha.2/SHA256SUMS.txt)
 <!-- installation-download:end -->
 
 [Autres versions et notes de publication](https://github.com/jasmin-abernathy/dendrila-visio/releases).
