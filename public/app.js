@@ -273,14 +273,37 @@ $('testSound').onclick=async()=>{
   }
 };
 
+function hostKey(){return new URLSearchParams(location.hash.slice(1)).get('host')||'';}
+function configureSchedule(){
+  const planning=!invitePattern.test(invitation())&&$('schedule').checked;
+  $('scheduleFields').hidden=!planning;
+  for(const id of ['scheduleTitle','scheduleDate'])$(id).required=planning;
+  $('enter').textContent=planning?'Programmer la réunion':invitePattern.test(invitation())?(invitePattern.test(hostKey())?'Ouvrir la réunion programmée':'Rejoindre le salon'):'Créer une réunion';
+}
+$('schedule').onchange=configureSchedule;
+function showSchedule(data){
+  const guest=inviteUrl(data.invite),host=guest+'&host='+data.hostKey;
+  const when=new Date(data.starts*1000).toLocaleString();
+  $('scheduleInfo').textContent=data.title+' — '+when+'. Ouverture possible 15 minutes avant.';
+  $('guestLink').value=guest;$('hostLink').value=host;
+  $('emailInvite').href='mailto:?subject='+encodeURIComponent(data.title)+'&body='+encodeURIComponent('Bonjour,\nRéunion prévue le '+when+'.\nLien de participation : '+guest+'\n');
+  const stamp=t=>new Date(t*1000).toISOString().replace(/[-:]|\.\d{3}/g,'');
+  const esc=t=>t.replace(/\\/g,'\\\\').replace(/[,;]/g,'\\$&').replace(/\r?\n/g,'\\n');
+  const content=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Dendrila//Visio//FR','BEGIN:VEVENT','UID:'+data.invite+'@dendrila-visio','DTSTAMP:'+stamp(Date.now()/1000),'DTSTART:'+stamp(data.starts),'SUMMARY:'+esc(data.title),'DESCRIPTION:'+esc('Lien participant : '+guest),'END:VEVENT','END:VCALENDAR',''].join('\r\n');
+  if($('calendarInvite').href.startsWith('blob:'))URL.revokeObjectURL($('calendarInvite').href);
+  $('calendarInvite').href=URL.createObjectURL(new Blob([content],{type:'text/calendar;charset=utf-8'}));
+  $('scheduleResult').hidden=false;
+}
+for(const [button,field] of [['copyGuest','guestLink'],['copyHost','hostLink']])$(button).onclick=async()=>{try{await navigator.clipboard.writeText($(field).value);$('scheduleInfo').textContent+=' · Lien copié.';}catch{$(field).select();}};
 function configureLobby(){
   const guest=invitePattern.test(invitation());
+  if(guest)$('scheduleResult').hidden=true;
   $('hostFields').hidden=guest;$('password').required=!guest;$('joinManual').hidden=guest;
   $('welcome').textContent=guest?'Vous êtes invité à une réunion.':'Votre réunion, simplement.';
-  $('enter').textContent=guest?'Rejoindre le salon':'Créer une réunion';
+  configureSchedule();
 }
 configureLobby();
-$('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key;configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
+$('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'');configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
 window.addEventListener('hashchange',()=>{if(!current)configureLobby();});
 $('entry').addEventListener('submit',async e=>{
   e.preventDefault();error('');$('meetingEnded').hidden=true;stopDeviceTest();$('deviceTest').open=false;
@@ -290,7 +313,14 @@ $('entry').addEventListener('submit',async e=>{
   prepareAudioContext();
   const name=$('name').value.trim(),key=invitation(),prior=stored();
   try{
-    current=invitePattern.test(key)?await api('join',{name,invite:key,previous:prior?.invite===key?prior.token:''},null):await api('create',{name,password:$('password').value},null);
+    if(!invitePattern.test(key)&&$('schedule').checked){
+      const starts=Math.floor(new Date($('scheduleDate').value).getTime()/1000);
+      if(!Number.isFinite(starts)||starts<=Date.now()/1000)throw new Error('Choisissez une date future.');
+      const planned=await api('schedule',{name,password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,recording:$('allowRecording').checked},null);
+      showSchedule(planned);$('password').value='';return;
+    }
+    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked},null);
+    $('scheduleResult').hidden=true;updateRecording(current);
     current.name=name;resetHands();refreshPinOptions();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite));
     $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('lock').hidden=!current.host;setRoomLocked(current.locked);$('share').hidden=typeof navigator.share!=='function';$('leave').textContent=current.host?'Terminer pour tout le monde':'Quitter';
     stopped=false;ack=0;failures=0;startSessionWatchdog();updateTileLayout();startSpeakerTracking();startVideoHealth();status('Recherche des participants…');poll();
@@ -872,6 +902,7 @@ async function poll(){
     const data=await api('poll',{ack},session.token);if(stopped||current!==session)return;
     lastServerContact=Date.now();
     if(!lockPending&&roomEpoch===lockEpoch)setRoomLocked(data.locked);
+    updateRecording(data);
     const oldCount=peers.size;
     const ids=new Set(data.peers.filter(p=>p.id!==current.peer).map(p=>p.id));
     for(const id of peers.keys())if(!ids.has(id))removePeer(id);
@@ -992,6 +1023,7 @@ function startSessionWatchdog(){
   },1000);
 }
 function reset(clearHash){
+  stopRecording(false);$('recordNotice').hidden=true;
   stopped=true;lockEpoch++;lockPending=false;$('lock').disabled=false;$('inviteStatus').textContent='';
   viewMode='auto';videoMode='all';$('videoMode').value='all';refreshPinOptions();$('viewSettings').open=false;
   clearTimeout(timer);clearInterval(sessionWatchdog);sessionWatchdog=0;stopSpeakerTracking();stopVideoHealth();for(const id of peers.keys())removePeer(id);
@@ -1011,3 +1043,82 @@ async function leave(){
 $('leave').onclick=()=>void leave();
 // Keep the short-lived peer token in sessionStorage so a reload can replace its old session.
 // The server closes the room when the organizer has been absent for 120 seconds.
+
+// Local recording: the signalling server only receives the recording status.
+let capture=null,recordPending=false;
+function recordingSupported(){
+  return typeof MediaRecorder==='function'&&typeof HTMLCanvasElement.prototype.captureStream==='function'&&Boolean(window.AudioContext||window.webkitAudioContext);
+}
+function updateRecording(data){
+  if(!current)return;
+  current.recording=data.recording===true;
+  $('record').hidden=!current.recording||!recordingSupported();
+  const names=Array.isArray(data.recorders)?data.recorders:[];
+  $('recordNotice').hidden=!names.length&&!capture;
+  $('recordNotice').textContent=names.length?'● Enregistrement local en cours : '+names.join(', '):capture?'● Votre enregistrement local est en cours.':'';
+}
+function stopRecording(notify=true){
+  const r=capture;if(!r)return;
+  capture=null;clearInterval(r.timer);
+  $('record').textContent='Enregistrer';$('record').setAttribute('aria-pressed','false');
+  if(r.recorder.state!=='inactive')r.recorder.stop();
+  if(notify&&current===r.session)void api('record',{active:false},r.session.token).catch(()=>{});
+}
+function startLocalCapture(session,ctx){
+  const canvas=document.createElement('canvas');canvas.width=1280;canvas.height=720;
+  const c=canvas.getContext('2d'),dest=ctx.createMediaStreamDestination(),nodes=new Map();
+  const stream=canvas.captureStream(15);
+  for(const track of dest.stream.getAudioTracks())stream.addTrack(track);
+  const preferred=['video/webm;codecs=vp8,opus','video/webm','video/mp4'].find(t=>MediaRecorder.isTypeSupported(t));
+  let recorder;
+  try{recorder=new MediaRecorder(stream,{...(preferred?{mimeType:preferred}:{}),videoBitsPerSecond:1800000,audioBitsPerSecond:96000});}
+  catch(e){stream.getTracks().forEach(t=>t.stop());throw e;}
+  const r={session,recorder,ctx,nodes,stream,chunks:[],bytes:0,timer:0};
+  function draw(){
+    const items=[{name:session.name,video:localVideo,tracks:audio?[audio]:[]},...[...peers.values()].map(p=>({name:p.info.name,video:p.tile.video,tracks:p.stream.getAudioTracks()}))];
+    const tracks=new Set(items.flatMap(i=>i.tracks).filter(t=>t.readyState==='live'));
+    for(const [t,n] of nodes)if(!tracks.has(t)){n.disconnect();nodes.delete(t);}
+    for(const t of tracks)if(!nodes.has(t)){try{const n=ctx.createMediaStreamSource(new MediaStream([t]));n.connect(dest);nodes.set(t,n);}catch{}}
+    const cols=Math.ceil(Math.sqrt(items.length)),rows=Math.ceil(items.length/cols),w=canvas.width/cols,h=canvas.height/rows;
+    c.fillStyle='#18212b';c.fillRect(0,0,canvas.width,canvas.height);
+    items.forEach((item,i)=>{
+      const x=i%cols*w,y=Math.floor(i/cols)*h,v=item.video;
+      c.fillStyle='#273644';c.fillRect(x+2,y+2,w-4,h-4);
+      if(v.readyState>=2&&v.videoWidth&&v.srcObject?.getVideoTracks().some(t=>t.readyState==='live'&&!t.muted)){
+        const scale=Math.min(w/v.videoWidth,(h-36)/v.videoHeight),vw=v.videoWidth*scale,vh=v.videoHeight*scale;
+        c.drawImage(v,x+(w-vw)/2,y+(h-36-vh)/2,vw,vh);
+      }
+      c.fillStyle='#fff';c.font='20px sans-serif';c.fillText(item.name,x+12,y+h-12,w-24);
+    });
+  }
+  recorder.ondataavailable=e=>{
+    if(e.data.size){r.chunks.push(e.data);r.bytes+=e.data.size;}
+    if(r.bytes>=500*1024*1024&&capture===r){stopRecording();mediaError('Limite de 500 Mio atteinte : votre fichier est prêt à être téléchargé.');}
+  };
+  recorder.onstop=()=>{
+    clearInterval(r.timer);for(const n of nodes.values())n.disconnect();stream.getTracks().forEach(t=>t.stop());void ctx.close().catch(()=>{});
+    if(!r.chunks.length)return;
+    const type=recorder.mimeType||r.chunks[0].type||'video/webm',blob=new Blob(r.chunks,{type});
+    const link=$('recordFile');if(link.href.startsWith('blob:'))URL.revokeObjectURL(link.href);
+    link.href=URL.createObjectURL(blob);link.download='dendrila-visio-'+new Date().toISOString().replace(/[:.]/g,'-')+(type.includes('mp4')?'.mp4':'.webm');
+    $('recordDownload').hidden=false;link.click();
+  };
+  recorder.onerror=()=>{mediaError('L’enregistrement a été interrompu.');if(capture===r)stopRecording();};
+  draw();recorder.start(1000);r.timer=setInterval(draw,1000/15);capture=r;
+  $('record').textContent='Arrêter l’enregistrement';$('record').setAttribute('aria-pressed','true');
+  $('recordNotice').hidden=false;$('recordNotice').textContent='● Votre enregistrement local est en cours.';
+}
+$('record').onclick=async()=>{
+  if(recordPending||!current?.recording)return;
+  if(capture){stopRecording();return;}
+  if(!confirm('Enregistrer les flux reçus et votre micro sur cet appareil ? Informez les participants et assurez-vous de leur accord. Le fichier ne sera pas envoyé au serveur.'))return;
+  if(!$('recordDownload').hidden&&!confirm('Le prochain fichier remplacera le lien de téléchargement précédent. Avez-vous sauvegardé ce fichier ?'))return;
+  const session=current;recordPending=true;$('record').disabled=true;let ctx;
+  try{
+    ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
+    await api('record',{active:true},session.token);
+    if(current!==session)throw Error('Réunion terminée.');
+    startLocalCapture(session,ctx);
+  }catch(e){if(ctx)void ctx.close().catch(()=>{});if(current===session){void api('record',{active:false},session.token).catch(()=>{});mediaError(e.message||'Enregistrement indisponible.');}}
+  finally{recordPending=false;$('record').disabled=false;}
+};

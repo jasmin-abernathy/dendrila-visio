@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
-<link rel="stylesheet" href="style.css?v=0.1.0-a18.1">
-<script src="app.js?v=0.1.0-a18.1" defer></script>
+<link rel="stylesheet" href="style.css?v=0.1.0-a19.1">
+<script src="app.js?v=0.1.0-a19.1" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -41,10 +41,13 @@
   <p id="meetingEnded" class="muted" role="status" hidden></p>
   <form id="entry">
     <label for="name">Prénom ou pseudonyme</label><input id="name" maxlength="60" autocomplete="nickname" required>
-    <div id="hostFields"><label for="password">Code organisateur</label><input id="password" type="password" autocomplete="current-password"></div>
+    <div id="hostFields"><label for="identifier">Identifiant organisateur (si configuré)</label><input id="identifier" type="email" autocomplete="username"><label for="password">Code organisateur</label><input id="password" type="password" autocomplete="current-password"><label><input id="allowRecording" type="checkbox"> Autoriser les participants à enregistrer localement</label>
+    <label><input id="schedule" type="checkbox"> Programmer une réunion</label>
+    <div id="scheduleFields" hidden><label for="scheduleTitle">Titre de la réunion</label><input id="scheduleTitle" maxlength="160"><label for="scheduleDate">Date et heure (heure locale)</label><input type="datetime-local" id="scheduleDate"></div></div>
     <button id="enter" class="primary" type="submit">Créer une réunion</button>
     <p class="muted">Vous entrez avec micro et caméra coupés. Activez-les dans le salon.</p>
   </form>
+  <section id="scheduleResult" hidden><h2>Réunion programmée</h2><p id="scheduleInfo"></p><label for="guestLink">Lien à envoyer aux participants</label><input id="guestLink" readonly><button id="copyGuest" type="button">Copier l’invitation</button> <a id="emailInvite">Envoyer par e-mail</a> <a id="calendarInvite" download="reunion.ics">Ajouter à mon agenda</a><label for="hostLink">Lien privé organisateur (à conserver, ne pas transmettre)</label><input id="hostLink" readonly><button id="copyHost" type="button">Copier mon lien privé</button></section>
   <details id="joinManual"><summary>J’ai reçu une invitation</summary><form id="joinForm"><label for="joinLink">Lien d’invitation</label><input id="joinLink" type="text" autocomplete="off" required placeholder="https://…"><button type="submit">Ouvrir l’invitation</button></form></details>
   <p class="notice">Les flux audio et vidéo passent directement entre les navigateurs si possible. Certains réseaux nécessitent un relais TURN configuré par l’hébergeur. Ce prototype n’est pas destiné aux communications sensibles.</p>
 </section>
@@ -67,8 +70,10 @@
     <button id="hand" aria-pressed="false" type="button" disabled>Lever la main</button>
     <button id="screen" aria-pressed="false" type="button">Partager l’écran</button>
     <button id="speakerResume" type="button" hidden>Activer la détection de parole</button>
+    <button id="record" type="button" aria-pressed="false" hidden>Enregistrer</button>
     <button id="leave" class="danger" type="button">Quitter</button>
   </div>
+  <p id="recordNotice" role="status" hidden></p>
   <div id="handQueue" class="handQueue" hidden><strong>File de parole</strong><ol id="handNames"></ol></div>
   <p id="handStatus" class="sr" role="status" aria-live="polite"></p>
   <p id="handError" class="mediaError" role="alert" hidden></p>
@@ -83,7 +88,8 @@
   <details id="videoHelp" class="chat"><summary>Problème d’image ?</summary><button id="repairVideo" type="button">Relancer les images distantes</button><p id="videoReport" class="muted" aria-live="off">Aucun autre participant connecté.</p></details>
   <section class="chat"><h2>Messages</h2><p class="muted">Les messages sont transmis aux participants connectés, sans historique serveur.</p><div id="messages" role="log" aria-live="polite"></div><form id="chatForm"><label for="message" class="sr">Message</label><input id="message" maxlength="1000" placeholder="Écrire un message…" autocomplete="off"><button type="submit" id="send" disabled>Envoyer</button></form></section>
 </section>
+<p id="recordDownload" role="status" hidden><a id="recordFile" download>Télécharger mon enregistrement</a></p>
 <p id="error" role="alert" hidden></p>
 </main>
-<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.2 · build a18.1</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
+<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.2 · build a19.1</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
 </body></html>

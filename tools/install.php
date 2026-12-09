@@ -46,6 +46,11 @@ try{
     foreach(['config.php','organizer-bootstrap.txt','cloudflare-turn.json'] as $name)if(file_exists($dir.'/'.$name)||is_link($dir.'/'.$name))throw new RuntimeException('Existing configuration or bootstrap; unchanged.');
     $password=bin2hex(random_bytes(24));
     $config=['origin'=>$argv[2],'password_hash'=>password_hash($password,PASSWORD_DEFAULT),'rate_secret'=>bin2hex(random_bytes(32)),'database'=>$dir.'/visio.sqlite','ice_servers'=>[],'max_participants'=>4,'turn_provider'=>'auto'];
+    $identifier=trim(getenv('DENDRILA_VISIO_ORGANIZER_IDENTIFIER') ?: '');
+    if ($identifier!=='') {
+        if (!filter_var($identifier,FILTER_VALIDATE_EMAIL)||strlen($identifier)>254) throw new RuntimeException('Invalid organizer identifier.');
+        $config['organizer_identifier']=$identifier;
+    }
     $cloudflare=null;
     if($argc===4){
         echo "Dendrila Visio — installation\n1. Local / direct (no third party)\n2. STUN only\n3. Coturn / TURN REST (self-hosted or compatible)\n4. Custom TURN (existing username/password)\n5. Cloudflare TURN (optional account, usage charges may apply)\n";

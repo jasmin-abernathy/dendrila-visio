@@ -93,3 +93,35 @@ Copyright © 2026 les contributeurs de Dendrila Visio. Dendrila Visio est distri
 Les contributions sont bienvenues via les issues et pull requests, sous la même licence. Utilisez des données fictives dans les exemples et les tests. Ne publiez ni identifiants, ni invitations réelles, ni journaux contenant des données personnelles. Pour les vulnérabilités, suivez [SECURITY.md](SECURITY.md).
 
 Si vous exploitez une instance modifiée accessible sur un réseau, proposez aux utilisateurs le code source correspondant à la version réellement exécutée, conformément à l'article 13 de l'AGPL. Adaptez au besoin le lien « Code source » de l'interface : il doit mener au code correspondant, y compris vos modifications, et non uniquement à l'amont non modifié.
+
+### Programmer une réunion et enregistrer localement
+
+À la création, cochez « Programmer une réunion », renseignez le titre et la date
+dans le fuseau local du navigateur. Le lien participant peut être transmis
+immédiatement (copie, client de messagerie ou fichier calendrier ICS). Conservez
+le lien privé organisateur séparément : il permet d'ouvrir la réunion dès 15
+minutes avant le rendez-vous, et ne doit jamais être transmis aux invités.
+L'invitation reste en attente jusqu'à l'ouverture et expire si elle n'est pas
+utilisée dans les 24 heures suivant le rendez-vous. La programmation ne requiert
+ni processus permanent, ni envoi automatique de courriel. Une fois ouverte,
+la réunion suit les règles habituelles de fermeture et de durée maximale.
+
+L'organisateur peut aussi autoriser l'enregistrement local à la création,
+y compris pour une réunion programmée. Cette option est désactivée par défaut.
+Chaque participant compatible peut démarrer et arrêter sa propre capture après
+avoir informé les autres et obtenu leur accord. Le salon affiche qui enregistre.
+Les flux reçus (selon la qualité de connexion choisie), le micro local et les
+images disponibles, partage d'écran compris, sont composés dans le navigateur.
+Le fichier WebM ou MP4 selon le navigateur est téléchargé à l'arrêt ou à la
+fermeture du salon. Il n'est jamais envoyé au serveur. Un lien de téléchargement
+reste disponible tant que la page reste ouverte. La capture utilise de la
+mémoire locale et s'arrête à environ 500 Mio ; évitez de fermer l'onglet ou
+de mettre la page en arrière-plan pendant la capture. L'interdiction de
+l'enregistrement intégré ne bloque pas les outils externes de capture.
+
+Pour une instance qui demande aussi un identifiant organisateur, définir
+`organizer_identifier` dans le fichier de configuration privé. À l'installation,
+la variable d'environnement `DENDRILA_VISIO_ORGANIZER_IDENTIFIER` permet de
+renseigner cet identifiant (adresse e-mail) sans changer la procédure de
+création du code secret. L'identifiant reste facultatif sur les instances
+existantes non configurées ; les invités n'ont toujours aucun compte.

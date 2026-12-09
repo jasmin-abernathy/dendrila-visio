@@ -178,6 +178,34 @@ with tempfile.TemporaryDirectory() as d:
                 raise AssertionError('Private file accessible: '+target)
             except urllib.error.HTTPError as e:
                 assert e.code==404
+        # Scheduled links must survive until the organizer opens the room.
+        with sqlite3.connect(cfg['database']) as db:
+            db.execute('DELETE FROM attempts')
+        cfg['organizer_identifier']='host@example.invalid';configure()
+        call('create',403,name='Host',password=pwd,identifier='wrong@example.invalid')
+        plain=call('create',name='No recording',password=pwd,identifier='host@example.invalid')
+        assert not plain['recording']
+        call('record',403,token=plain['token'],active=True)
+        call('close',token=plain['token'])
+        future=call('schedule',name='Host',password=pwd,identifier='HOST@example.invalid',title='Future',starts=int(time.time())+3600,recording=True)
+        call('join',409,name='Guest',invite=future['invite'])
+        call('start',409,name='Host',invite=future['invite'],hostKey=future['hostKey'])
+        call('start',404,name='Host',invite=future['invite'],hostKey='f'*64)
+        with sqlite3.connect(cfg['database']) as db:
+            db.execute('UPDATE scheduled_rooms SET starts=? WHERE invite=?',(int(time.time())+60,hashlib.sha256(future['invite'].encode()).hexdigest()))
+        host=call('start',name='Host',invite=future['invite'],hostKey=future['hostKey'])
+        assert host['host'] and host['recording'] and host['invite']==future['invite']
+        guest=call('join',name='Guest',invite=future['invite'])
+        assert not guest['host'] and guest['recording']
+        call('record',token=guest['token'],active=True)
+        assert call('poll',token=host['token'])['recorders']==['Guest']
+        call('record',token=host['token'],active=True)
+        assert set(call('poll',token=guest['token'])['recorders'])=={'Host','Guest'}
+        call('record',token=guest['token'],active=False)
+        assert call('poll',token=host['token'])['recorders']==['Host']
+        call('start',404,name='Host',invite=future['invite'],hostKey=future['hostKey'])
+        call('close',token=host['token'])
+        call('join',404,name='Guest',invite=future['invite'])
         print('HTTP smoke: access, invitations, isolation, signal ACK and restart, room lock, authenticated hand queue ordering/isolation/rejoin/leave, capacity, organizer reload and leave, guest inactivity, host timeout, orphan purge, cascade, close, private files OK')
     finally:
         server.terminate()

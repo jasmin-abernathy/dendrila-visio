@@ -4,6 +4,8 @@
 return [
     'origin' => 'https://visio.example.org',
     'password_hash' => '',
+    // Optional organizer email; guests never need an account.
+    'organizer_identifier' => '',
     'rate_secret' => '',
     'database' => __DIR__.'/visio.sqlite',
     // Empty = local/direct ICE only. Set STUN and optionally TURN explicitly.

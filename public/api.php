@@ -185,6 +185,9 @@ CREATE INDEX IF NOT EXISTS peers_room ON peers(room);
 CREATE TABLE IF NOT EXISTS hand_queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,peer TEXT UNIQUE NOT NULL REFERENCES peers(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY AUTOINCREMENT,src TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,dst TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,kind TEXT NOT NULL,payload TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS signals_dst ON signals(dst,id);
+CREATE TABLE IF NOT EXISTS recording_rooms(room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS recorders(peer TEXT PRIMARY KEY REFERENCES peers(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS scheduled_rooms(invite TEXT PRIMARY KEY,host_key TEXT UNIQUE NOT NULL,starts INTEGER NOT NULL,expires INTEGER NOT NULL,recording INTEGER NOT NULL,title TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS locked_rooms(room TEXT PRIMARY KEY NOT NULL REFERENCES rooms(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS ended_sessions(auth TEXT PRIMARY KEY NOT NULL,expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ended_sessions_expires ON ended_sessions(expires);
@@ -196,12 +199,13 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
     stmt($db,'DELETE FROM rooms WHERE expires<=? OR NOT EXISTS (SELECT 1 FROM peers WHERE peers.room=rooms.id AND host=1 AND seen>?)',[$now,$now-120]);
     stmt($db,'DELETE FROM peers WHERE host=0 AND seen<=?',[$now-120]);
     stmt($db,'DELETE FROM signals WHERE created<?',[$now-180]);
+    stmt($db,'DELETE FROM scheduled_rooms WHERE expires<=?',[$now]);
     stmt($db,'DELETE FROM attempts WHERE until<=?',[$now]);
     stmt($db,'DELETE FROM ended_sessions WHERE expires<=?',[$now]);
     // Expiration must survive an invalid/expired poll or join that rolls back the action.
     $db->exec('COMMIT'); $tx=false;
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
-    if ($action==='create') {
+    if (in_array($action,['create','schedule'],true)) {
         // Count all creation attempts, committing before password verification.
         $bucket=hash_hmac('sha256',$_SERVER['REMOTE_ADDR']??'unknown',$config['rate_secret']);
         $lim=row($db,'SELECT n FROM attempts WHERE bucket=?',[$bucket]);
@@ -209,17 +213,46 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         stmt($db,'INSERT INTO attempts(bucket,until,n) VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET n=n+1',[$bucket,$now+600]);
         $db->exec('COMMIT'); $tx=false;
         $password=field($a,'password',256);
+        $identifier=trim(field($a,'identifier',254));
+        if (!empty($config['organizer_identifier']) && !hash_equals(strtolower((string)$config['organizer_identifier']),strtolower($identifier))) reject(403,'Identifiant ou code organisateur incorrect.');
         if (!password_verify($password,$config['password_hash'])) reject(403,'Code organisateur incorrect.');
         $name=namefield($a);
         $db->exec('BEGIN IMMEDIATE'); $tx=true;
         if ((int)$db->query('SELECT COUNT(*) FROM rooms')->fetchColumn()>=100) reject(503,'Capacité de salons atteinte.');
+        $recording=$a['recording']??false;
+        if (!is_bool($recording)) reject(400,'Autorisation invalide.');
+        if ($action==='schedule') {
+            $starts=$a['starts']??null; $title=trim(field($a,'title',160));
+            if (!is_int($starts)||$starts<=$now||$starts>$now+366*86400||$title===''||preg_match('/[\x00-\x1f\x7f]/',$title)) reject(400,'Date ou titre invalide.');
+            if ((int)$db->query('SELECT COUNT(*) FROM scheduled_rooms')->fetchColumn()>=1000) reject(503,'Capacité de programmation atteinte.');
+            $invite=secret(); $hostKey=secret();
+            stmt($db,'INSERT INTO scheduled_rooms VALUES(?,?,?,?,?,?)',[digest($invite),digest($hostKey),$starts,$starts+86400,(int)$recording,$title]);
+            $result=['invite'=>$invite,'hostKey'=>$hostKey,'starts'=>$starts,'title'=>$title];
+        } else {
         $room=bin2hex(random_bytes(16)); $invite=secret(); $expires=$now+14400;
         stmt($db,'INSERT INTO rooms(id,invite,expires) VALUES(?,?,?)',[$room,digest($invite),$expires]);
+        if ($recording) stmt($db,'INSERT INTO recording_rooms VALUES(?)',[$room]);
         $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires,'iceServers'=>$config['ice_servers']??[]];
+        }
+    } elseif ($action==='start') {
+        $invite=keyfield($a,'invite'); $hostKey=keyfield($a,'hostKey'); $name=namefield($a);
+        $planned=row($db,'SELECT * FROM scheduled_rooms WHERE invite=? AND host_key=?',[digest($invite),digest($hostKey)]);
+        if (!$planned) reject(404,'Invitation organisateur invalide ou déjà utilisée.');
+        if ($now<(int)$planned['starts']-900) reject(409,'Vous pourrez ouvrir le salon 15 minutes avant la réunion.');
+        if ((int)$db->query('SELECT COUNT(*) FROM rooms')->fetchColumn()>=100) reject(503,'Capacité de salons atteinte.');
+        $room=bin2hex(random_bytes(16)); $expires=$now+14400;
+        stmt($db,'INSERT INTO rooms VALUES(?,?,?)',[$room,digest($invite),$expires]);
+        if ($planned['recording']) stmt($db,'INSERT INTO recording_rooms VALUES(?)',[$room]);
+        stmt($db,'DELETE FROM scheduled_rooms WHERE invite=?',[digest($invite)]);
+        $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires];
     } elseif ($action==='join') {
         $invite=keyfield($a,'invite'); $name=namefield($a);
         $r=row($db,'SELECT id,expires FROM rooms WHERE invite=? AND expires>?',[digest($invite),$now]);
-        if (!$r) reject(404,'Invitation invalide ou expirée.');
+        if (!$r) {
+            $planned=row($db,'SELECT starts FROM scheduled_rooms WHERE invite=?',[digest($invite)]);
+            if ($planned) reject(409,'Réunion prévue le '.gmdate('d/m/Y à H:i',(int)$planned['starts']).' UTC. Attendez l’ouverture par l’organisateur.');
+            reject(404,'Invitation invalide ou expirée.');
+        }
         // Bound to the old authenticated peer in this room, never to a user-supplied ID.
         $previous=field($a,'previous',64);
         $old=false;
@@ -244,6 +277,13 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             foreach ($signals as &$s) { $s['id']=(int)$s['id']; $s['payload']=json_decode($s['payload'],true,16,JSON_THROW_ON_ERROR); }
             unset($s);
             $result=['peers'=>$peers,'signals'=>$signals,'hands'=>handQueue($db,$room),'expires'=>(int)$p['expires']];
+        } elseif ($action==='record') {
+            $active=$a['active']??null;
+            if (!is_bool($active)) reject(400,'État invalide.');
+            if ($active && !row($db,'SELECT room FROM recording_rooms WHERE room=?',[$room])) reject(403,'Enregistrement non autorisé.');
+            if ($active) stmt($db,'INSERT OR IGNORE INTO recorders VALUES(?)',[$id]);
+            else stmt($db,'DELETE FROM recorders WHERE peer=?',[$id]);
+            $result=['ok'=>true];
         } elseif ($action==='hand') {
             $raised=$a['raised']??null;
             if (!is_bool($raised)) reject(400,'État de la main invalide.');
@@ -289,13 +329,15 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             endRoom($db,$room,$now); $result=['ok'=>true];
         } else reject(400,'Action inconnue.');
     }
-    if (in_array($action,['create','join','poll'],true)) {
+    if (in_array($action,['create','start','join','poll'],true)) {
         $roomId=$result['room']??$room;
+        $result['recording']=(bool)row($db,'SELECT room FROM recording_rooms WHERE room=?',[$roomId]);
+        $result['recorders']=stmt($db,'SELECT p.name FROM recorders r JOIN peers p ON p.id=r.peer WHERE p.room=? ORDER BY p.id',[$roomId])->fetchAll(PDO::FETCH_COLUMN);
         $result['locked']=(bool)row($db,'SELECT room FROM locked_rooms WHERE room=?',[$roomId]);
     }
     $db->exec('COMMIT'); $tx=false;
-    if ($action==='create' || $action==='join') $result=array_replace($result,entryIceServers($config,$configReal));
-    if (in_array($action,['create','join','poll'],true)) $result['maxParticipants']=$capacity;
+    if (in_array($action,['create','start','join'],true)) $result=array_replace($result,entryIceServers($config,$configReal));
+    if (in_array($action,['create','start','join','poll'],true)) $result['maxParticipants']=$capacity;
     respond(200,$result);
 } catch (ApiError $e) {
     if ($tx && $db) $db->exec('ROLLBACK');
