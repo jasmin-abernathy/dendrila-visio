@@ -141,3 +141,6 @@ footer a{color:var(--green)}
 #scheduleResult a{display:inline-block;margin:.5rem}
 #recordNotice{font-weight:600;color:#c54444}
 #record[aria-pressed="true"]{border:2px solid #c54444}
+
+#participantEmails{width:100%;font:inherit;border:1px solid #9db5a8;border-radius:.65rem;padding:.65rem .85rem;resize:vertical}
+#lobbyStatus{padding:.85rem;border:1px solid currentColor;border-radius:.65rem;font-weight:650}

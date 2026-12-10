@@ -188,6 +188,7 @@ CREATE INDEX IF NOT EXISTS signals_dst ON signals(dst,id);
 CREATE TABLE IF NOT EXISTS recording_rooms(room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS recorders(peer TEXT PRIMARY KEY REFERENCES peers(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS scheduled_rooms(invite TEXT PRIMARY KEY,host_key TEXT UNIQUE NOT NULL,starts INTEGER NOT NULL,expires INTEGER NOT NULL,recording INTEGER NOT NULL,title TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS scheduled_access(invite TEXT NOT NULL,code TEXT NOT NULL,peer TEXT REFERENCES peers(id) ON DELETE SET NULL,PRIMARY KEY(invite,code));
 CREATE TABLE IF NOT EXISTS locked_rooms(room TEXT PRIMARY KEY NOT NULL REFERENCES rooms(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS ended_sessions(auth TEXT PRIMARY KEY NOT NULL,expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ended_sessions_expires ON ended_sessions(expires);
@@ -200,6 +201,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
     stmt($db,'DELETE FROM peers WHERE host=0 AND seen<=?',[$now-120]);
     stmt($db,'DELETE FROM signals WHERE created<?',[$now-180]);
     stmt($db,'DELETE FROM scheduled_rooms WHERE expires<=?',[$now]);
+    $db->exec('DELETE FROM scheduled_access WHERE invite NOT IN (SELECT invite FROM scheduled_rooms UNION SELECT invite FROM rooms)');
     stmt($db,'DELETE FROM attempts WHERE until<=?',[$now]);
     stmt($db,'DELETE FROM ended_sessions WHERE expires<=?',[$now]);
     // Expiration must survive an invalid/expired poll or join that rolls back the action.
@@ -227,13 +229,31 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             if ((int)$db->query('SELECT COUNT(*) FROM scheduled_rooms')->fetchColumn()>=1000) reject(503,'Capacité de programmation atteinte.');
             $invite=secret(); $hostKey=secret();
             stmt($db,'INSERT INTO scheduled_rooms VALUES(?,?,?,?,?,?)',[digest($invite),digest($hostKey),$starts,$starts+86400,(int)$recording,$title]);
-            $result=['invite'=>$invite,'hostKey'=>$hostKey,'starts'=>$starts,'title'=>$title];
+            $emails=$a['participants']??[];
+            if (!is_array($emails)||!array_is_list($emails)||count($emails)>$capacity-1) reject(400,'Nombre de participants supérieur à la capacité du salon.');
+            $invitations=[]; $seen=[];
+            foreach($emails as $email){
+                if (!is_string($email)||strlen($email)>254||!filter_var($email,FILTER_VALIDATE_EMAIL)||preg_match('/[\r\n]/',$email)) reject(400,'Adresse e-mail invalide.');
+                $email=trim($email); $normalized=strtolower($email);
+                if(isset($seen[$normalized])) reject(400,'Adresse e-mail en double.');
+                $seen[$normalized]=true;
+                $code=bin2hex(random_bytes(16));
+                stmt($db,'INSERT INTO scheduled_access(invite,code) VALUES(?,?)',[digest($invite),digest($code)]);
+                $invitations[]=['email'=>$email,'code'=>$code];
+            }
+            $result=['invite'=>$invite,'hostKey'=>$hostKey,'starts'=>$starts,'title'=>$title,'invitations'=>$invitations];
         } else {
         $room=bin2hex(random_bytes(16)); $invite=secret(); $expires=$now+14400;
         stmt($db,'INSERT INTO rooms(id,invite,expires) VALUES(?,?,?)',[$room,digest($invite),$expires]);
         if ($recording) stmt($db,'INSERT INTO recording_rooms VALUES(?)',[$room]);
         $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires,'iceServers'=>$config['ice_servers']??[]];
         }
+    } elseif ($action==='lobby') {
+        $invite=keyfield($a,'invite'); $hash=digest($invite);
+        $planned=row($db,'SELECT starts,title FROM scheduled_rooms WHERE invite=?',[$hash]);
+        $active=row($db,'SELECT id FROM rooms WHERE invite=?',[$hash]);
+        if(!$planned&&!$active) reject(404,'Invitation invalide ou expirée.');
+        $result=['state'=>$planned?'waiting':'open','starts'=>$planned?(int)$planned['starts']:null,'title'=>$planned?$planned['title']:null,'requiresCode'=>(bool)row($db,'SELECT code FROM scheduled_access WHERE invite=?',[$hash])];
     } elseif ($action==='start') {
         $invite=keyfield($a,'invite'); $hostKey=keyfield($a,'hostKey'); $name=namefield($a);
         $planned=row($db,'SELECT * FROM scheduled_rooms WHERE invite=? AND host_key=?',[digest($invite),digest($hostKey)]);
@@ -258,12 +278,24 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $old=false;
         if (preg_match('/^[a-f0-9]{64}$/D',$previous)) {
             $old=row($db,'SELECT id,host FROM peers WHERE room=? AND auth=?',[$r['id'],digest($previous)]);
-            if ($old) stmt($db,'DELETE FROM peers WHERE id=?',[$old['id']]);
         }
+        $access=false;
+        if (row($db,'SELECT code FROM scheduled_access WHERE invite=?',[digest($invite)]) && !($old&&(int)$old['host'])) {
+            if($old) $access=row($db,'SELECT * FROM scheduled_access WHERE invite=? AND peer=?',[digest($invite),$old['id']]);
+            if(!$access) {
+                $code=strtolower(trim(field($a,'code',64)));
+                if(!preg_match('/^[a-f0-9]{32}$/D',$code)) reject(403,'Code individuel requis.');
+                $access=row($db,'SELECT * FROM scheduled_access WHERE invite=? AND code=?',[digest($invite),digest($code)]);
+                if(!$access) reject(403,'Code individuel invalide.');
+                if($access['peer']!==null) reject(409,'Ce code est déjà utilisé par un participant connecté.');
+            }
+        }
+        if ($old) stmt($db,'DELETE FROM peers WHERE id=?',[$old['id']]);
         if (!$old && row($db,'SELECT room FROM locked_rooms WHERE room=?',[$r['id']]))
             reject(409,'L’organisateur a verrouillé les entrées.');
         if ((int)stmt($db,'SELECT COUNT(*) FROM peers WHERE room=?',[$r['id']])->fetchColumn()>=$capacity) reject(409,'Salon complet ('.$capacity.' personnes).');
         $result=addPeer($db,$r['id'],$name,$old?(int)$old['host']:0,$now)+['invite'=>$invite,'expires'=>(int)$r['expires'],'iceServers'=>$config['ice_servers']??[]];
+        if($access) stmt($db,'UPDATE scheduled_access SET peer=? WHERE invite=? AND code=?',[$result['peer'],digest($invite),$access['code']]);
     } else {
         $p=authenticate($db,$now);
         $id=$p['id']; $room=$p['room'];
@@ -336,6 +368,23 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $result['locked']=(bool)row($db,'SELECT room FROM locked_rooms WHERE room=?',[$roomId]);
     }
     $db->exec('COMMIT'); $tx=false;
+    // Send only after the appointment and individual codes have been committed.
+    if($action==='schedule' && !empty($result['invitations'])){
+        $origin=rtrim((string)($config['origin']??''),'/');
+        $sender=$config['invitation_from']??('visio@'.parse_url($origin,PHP_URL_HOST));
+        $validSender=is_string($sender)&&filter_var($sender,FILTER_VALIDATE_EMAIL)&&!preg_match('/[\r\n]/',$sender);
+        $link=$origin.'/#join='.$result['invite'];
+        $subject='=?UTF-8?B?'.base64_encode('Invitation Dendrila Visio : '.$result['title']).'?=';
+        $when=gmdate('d/m/Y à H:i',$result['starts']).' UTC';
+        foreach($result['invitations'] as &$invitation){
+            $body="Bonjour,\n\nVous êtes invité à la réunion : ".$result['title']."\nDate : ".$when."\nLien : ".$link."\nVotre code individuel : ".$invitation['code']."\n\nVous pouvez tester votre caméra et votre audio avant l’ouverture. Conservez votre code privé.\n";
+            $invitation['sent']=false;
+            if($validSender&&($config['send_invitation_mail']??true)===true&&function_exists('mail')){
+                try{$invitation['sent']=@mail($invitation['email'],$subject,$body,['From'=>$sender,'Content-Type'=>'text/plain; charset=UTF-8']);}catch(Throwable $e){}
+            }
+        }
+        unset($invitation);
+    }
     if (in_array($action,['create','start','join'],true)) $result=array_replace($result,entryIceServers($config,$configReal));
     if (in_array($action,['create','start','join','poll'],true)) $result['maxParticipants']=$capacity;
     respond(200,$result);

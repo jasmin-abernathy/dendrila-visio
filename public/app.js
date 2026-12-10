@@ -292,21 +292,50 @@ function showSchedule(data){
   const content=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Dendrila//Visio//FR','BEGIN:VEVENT','UID:'+data.invite+'@dendrila-visio','DTSTAMP:'+stamp(Date.now()/1000),'DTSTART:'+stamp(data.starts),'SUMMARY:'+esc(data.title),'DESCRIPTION:'+esc('Lien participant : '+guest),'END:VEVENT','END:VCALENDAR',''].join('\r\n');
   if($('calendarInvite').href.startsWith('blob:'))URL.revokeObjectURL($('calendarInvite').href);
   $('calendarInvite').href=URL.createObjectURL(new Blob([content],{type:'text/calendar;charset=utf-8'}));
+  const list=$('individualInvites');list.replaceChildren();list.hidden=!data.invitations?.length;
+  for(const item of data.invitations||[]){
+    const p=document.createElement('p');
+    p.textContent=item.email+' — '+(item.sent?'E-mail accepté par le serveur':'Envoi non confirmé')+' — Code : '+item.code;
+    const link=document.createElement('a');link.textContent='Préparer un e-mail';
+    link.href='mailto:'+encodeURIComponent(item.email)+'?subject='+encodeURIComponent(data.title)+'&body='+encodeURIComponent('Bonjour,\nRéunion prévue le '+when+'.\nLien : '+guest+'\nVotre code individuel : '+item.code);
+    p.append(' ',link);list.append(p);
+  }
+  $('emailInvite').hidden=!!data.invitations?.length;
   $('scheduleResult').hidden=false;
 }
 for(const [button,field] of [['copyGuest','guestLink'],['copyHost','hostLink']])$(button).onclick=async()=>{try{await navigator.clipboard.writeText($(field).value);$('scheduleInfo').textContent+=' · Lien copié.';}catch{$(field).select();}};
+let lobbyTimer=0,lobbyEpoch=0;
+async function refreshLobby(epoch){
+  const key=invitation();
+  if(current||epoch!==lobbyEpoch||!invitePattern.test(key))return;
+  try{
+    const data=await api('lobby',{invite:key},null);
+    if(current||epoch!==lobbyEpoch)return;
+    const host=invitePattern.test(hostKey());
+    $('codeField').hidden=host||!data.requiresCode;
+    $('lobbyStatus').hidden=false;
+    const waiting=data.state==='waiting';
+    const when=data.starts?new Date(data.starts*1000).toLocaleString():'';
+    $('lobbyStatus').textContent=waiting?data.title+' — '+when+' · '+(host?'Ouverture possible 15 minutes avant.':'En attente de l’organisateur. Testez votre matériel en attendant.'):'Le salon est ouvert.';
+    $('enter').disabled=waiting&&(!host||Date.now()/1000<data.starts-900);
+  }catch(e){if(epoch!==lobbyEpoch||current)return;$('lobbyStatus').hidden=false;$('lobbyStatus').textContent=e.message;$('enter').disabled=false;}
+  if(epoch===lobbyEpoch&&!current)lobbyTimer=setTimeout(()=>refreshLobby(epoch),15000);
+}
 function configureLobby(){
   const guest=invitePattern.test(invitation());
   if(guest)$('scheduleResult').hidden=true;
   $('hostFields').hidden=guest;$('password').required=!guest;$('joinManual').hidden=guest;
   $('welcome').textContent=guest?'Vous êtes invité à une réunion.':'Votre réunion, simplement.';
   configureSchedule();
+  clearTimeout(lobbyTimer);lobbyEpoch++;$('enter').disabled=false;
+  $('lobbyStatus').hidden=true;$('codeField').hidden=true;
+  if(guest){$('guestCode').value='';$('deviceTest').open=true;void refreshLobby(lobbyEpoch);}
 }
 configureLobby();
 $('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'');configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
 window.addEventListener('hashchange',()=>{if(!current)configureLobby();});
 $('entry').addEventListener('submit',async e=>{
-  e.preventDefault();error('');$('meetingEnded').hidden=true;stopDeviceTest();$('deviceTest').open=false;
+  e.preventDefault();error('');$('meetingEnded').hidden=true;
   if(!window.isSecureContext||!window.RTCPeerConnection){error('Un navigateur compatible WebRTC et HTTPS est requis.');return;}
   $('enter').disabled=true;
   // Start the local analysis context during a user gesture, including for listeners with mic off.
@@ -316,10 +345,11 @@ $('entry').addEventListener('submit',async e=>{
     if(!invitePattern.test(key)&&$('schedule').checked){
       const starts=Math.floor(new Date($('scheduleDate').value).getTime()/1000);
       if(!Number.isFinite(starts)||starts<=Date.now()/1000)throw new Error('Choisissez une date future.');
-      const planned=await api('schedule',{name,password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,recording:$('allowRecording').checked},null);
+      const planned=await api('schedule',{name,password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked},null);
       showSchedule(planned);$('password').value='';return;
     }
-    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked},null);
+    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked},null);
+    clearTimeout(lobbyTimer);lobbyEpoch++;stopDeviceTest();$('deviceTest').open=false;
     $('scheduleResult').hidden=true;updateRecording(current);
     current.name=name;resetHands();refreshPinOptions();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite));
     $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('lock').hidden=!current.host;setRoomLocked(current.locked);$('share').hidden=typeof navigator.share!=='function';$('leave').textContent=current.host?'Terminer pour tout le monde':'Quitter';

@@ -102,9 +102,25 @@ immédiatement (copie, client de messagerie ou fichier calendrier ICS). Conserve
 le lien privé organisateur séparément : il permet d'ouvrir la réunion dès 15
 minutes avant le rendez-vous, et ne doit jamais être transmis aux invités.
 L'invitation reste en attente jusqu'à l'ouverture et expire si elle n'est pas
-utilisée dans les 24 heures suivant le rendez-vous. La programmation ne requiert
-ni processus permanent, ni envoi automatique de courriel. Une fois ouverte,
-la réunion suit les règles habituelles de fermeture et de durée maximale.
+utilisée dans les 24 heures suivant le rendez-vous. La page d'attente affiche
+la date dans le fuseau local, permet de tester caméra, micro et sortie audio
+sans transmettre de flux, et actualise l'état toutes les 15 secondes.
+
+Facultativement, indiquez une adresse e-mail par invité (dans la limite de
+capacité du salon, organisateur compris). Chaque invité reçoit le lien commun
+et un code individuel de 32 caractères à saisir. Le lien seul ne permet alors
+pas d'entrer. Les codes sont conservés sous forme de hachages, réutilisables
+après déconnexion mais pas simultanément par deux sessions. Les adresses
+ne sont pas enregistrées dans la base. Sans adresses, le lien commun reste
+valable seul, comme auparavant.
+
+L'envoi utilise PHP mail() et la configuration de messagerie de l'hébergeur.
+Configurez une adresse expéditrice autorisée dans `invitation_from` (par défaut
+visio@nom-du-serveur), avec SPF/DKIM adaptés. Un envoi accepté par mail() ne
+garantit pas la livraison. Le récapitulatif privé permet de préparer manuellement
+chaque invitation en cas d'échec. Le réglage `send_invitation_mail` à false
+désactive l'envoi serveur. Une fois ouverte, la réunion suit les règles
+habituelles de fermeture et de durée maximale.
 
 L'organisateur peut aussi autoriser l'enregistrement local à la création,
 y compris pour une réunion programmée. Cette option est désactivée par défaut.

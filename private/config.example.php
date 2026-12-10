@@ -6,6 +6,9 @@ return [
     'password_hash' => '',
     // Optional organizer email; guests never need an account.
     'organizer_identifier' => '',
+    // Use an authorized sender on your mail server for scheduled invitations.
+    // 'invitation_from' => 'visio@example.org',
+    // 'send_invitation_mail' => false, // disable server sending; manual fallback remains
     'rate_secret' => '',
     'database' => __DIR__.'/visio.sqlite',
     // Empty = local/direct ICE only. Set STUN and optionally TURN explicitly.

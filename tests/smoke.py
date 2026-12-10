@@ -206,6 +206,29 @@ with tempfile.TemporaryDirectory() as d:
         call('start',404,name='Host',invite=future['invite'],hostKey=future['hostKey'])
         call('close',token=host['token'])
         call('join',404,name='Guest',invite=future['invite'])
+        # Individual codes are distinct, required, and recoverable after a legitimate reconnect.
+        cfg['send_invitation_mail']=False;configure()
+        with sqlite3.connect(cfg['database']) as db:
+            db.execute('DELETE FROM attempts')
+        private=call('schedule',name='Host',password=pwd,identifier='host@example.invalid',title='Private',starts=int(time.time())+600,participants=['one@example.invalid','two@example.invalid'])
+        first,second=private['invitations']
+        assert first['code']!=second['code'] and not first['sent'] and not second['sent']
+        assert call('lobby',invite=private['invite'])['requiresCode']
+        assert call('lobby',invite=private['invite'])['state']=='waiting'
+        call('join',409,name='Guest',invite=private['invite'],code=first['code'])
+        organizer=call('start',name='Host',invite=private['invite'],hostKey=private['hostKey'])
+        assert call('lobby',invite=private['invite'])['state']=='open'
+        call('join',403,name='Guest',invite=private['invite'])
+        call('join',403,name='Guest',invite=private['invite'],code='0'*32)
+        invited=call('join',name='One',invite=private['invite'],code=first['code'])
+        call('join',409,name='Other',invite=private['invite'],code=first['code'])
+        resumed=call('join',name='One',invite=private['invite'],previous=invited['token'])
+        call('join',409,name='Other',invite=private['invite'],code=first['code'])
+        call('leave',token=resumed['token'])
+        call('join',name='One',invite=private['invite'],code=first['code'])
+        call('join',name='Two',invite=private['invite'],code=second['code'])
+        call('close',token=organizer['token'])
+        call('lobby',404,invite=private['invite'])
         print('HTTP smoke: access, invitations, isolation, signal ACK and restart, room lock, authenticated hand queue ordering/isolation/rejoin/leave, capacity, organizer reload and leave, guest inactivity, host timeout, orphan purge, cascade, close, private files OK')
     finally:
         server.terminate()
