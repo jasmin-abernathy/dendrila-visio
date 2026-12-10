@@ -262,10 +262,10 @@ with tempfile.TemporaryDirectory() as d:
         assert 'host@example.invalid' in recovery_mail
         recovery=recovery_mail.split('/#reset=')[1].splitlines()[0].strip()
         assert len(recovery)==64
-        call('resetPassword',400,token='a'*64,password='new-secure-password')
-        call('resetPassword',400,token=recovery,password='short')
-        assert call('resetPassword',token=recovery,password='new-secure-password')=={'ok':True}
-        call('resetPassword',400,token=recovery,password='other-secure-password')
+        call('resetPassword',400,resetToken='a'*64,password='new-secure-password')
+        call('resetPassword',400,resetToken=recovery,password='short')
+        assert call('resetPassword',resetToken=recovery,password='new-secure-password')=={'ok':True}
+        call('resetPassword',400,resetToken=recovery,password='other-secure-password')
         call('create',403,name='Host',password=pwd,identifier='host@example.invalid')
         recovered=call('create',name='Host',password='new-secure-password',identifier='host@example.invalid')
         call('close',token=recovered['token'])

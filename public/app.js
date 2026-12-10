@@ -377,7 +377,7 @@ $('resetForm').addEventListener('submit',async e=>{
   if(new TextEncoder().encode(password).length>72){$('resetStatus').textContent='Le code ne doit pas dépasser 72 octets.';return;}
   $('resetSubmit').disabled=true;
   try{
-    await api('resetPassword',{token,password},null);$('newPassword').value='';$('confirmPassword').value='';
+    await api('resetPassword',{resetToken:token,password},null);$('newPassword').value='';$('confirmPassword').value='';
     history.replaceState(null,'',location.pathname);configureLobby();$('recoveryDetails').open=true;
     $('recoveryStatus').textContent='Votre code a été réinitialisé. Vous pouvez maintenant créer une réunion.';
   }catch(e){$('resetStatus').textContent=e.message;}finally{$('resetSubmit').disabled=false;}

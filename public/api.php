@@ -232,7 +232,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             }
         }
     } elseif ($action==='resetPassword') {
-        $token=keyfield($a,'token');$password=field($a,'password',72);
+        $token=keyfield($a,'resetToken');$password=field($a,'password',72);
         if(strlen($password)<12||!preg_match('//u',$password)||str_contains($password,"\0"))reject(400,'Choisissez au moins 12 caractères (72 octets maximum).');
         if(!row($db,'SELECT token FROM organizer_recovery WHERE token=? AND config_key=? AND expires>?',[digest($token),$configKey,$now]))reject(400,'Lien de récupération invalide ou expiré.');
         stmt($db,'INSERT INTO organizer_password(config_key,hash) VALUES(?,?) ON CONFLICT(config_key) DO UPDATE SET hash=excluded.hash',[$configKey,password_hash($password,PASSWORD_DEFAULT)]);
