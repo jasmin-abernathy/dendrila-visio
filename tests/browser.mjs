@@ -57,7 +57,7 @@ try{
   await host.locator('#testSound').click();
   await host.getByText('Son de test joué.').waitFor();
 
-  await host.locator('#name').fill('Organisateur');await host.locator('#password').fill(password);await host.locator('#enter').click();
+  await host.locator('#name').fill('Organisateur');await host.locator('#password').fill(password);await host.locator('#allowRecording').check();await host.locator('#enter').click();
   await visible(host,'#meeting');assert.equal(await host.evaluate(()=>window.previewUnderTest.readyState),'ended');assert.equal(await host.locator('#mic').getAttribute('aria-pressed'),'false');assert.equal(await host.locator('#cam').getAttribute('aria-pressed'),'false');
   async function buttonColors(page,id,active){
     const button=page.locator(id);
@@ -459,7 +459,27 @@ try{
   await host.waitForFunction(()=>document.getElementById('tiles').dataset.peerCount==='1',{},{timeout:20000});
   assert.equal(await host.locator('#leave').innerText(),'Terminer pour tout le monde');
   assert.equal(await host.getByRole('button',{name:'Fermer le salon',exact:true}).count(),0);
-  host.on('dialog',d=>d.accept());await host.locator('#leave').click();
+  host.on('dialog',d=>d.accept());guest.on('dialog',d=>d.accept());
+  // Keep both recordings running when the host closes the room.
+  for(const page of [host,guest]){
+    await page.locator('#cam').click();await page.locator('#mic').click();
+    await page.waitForFunction(()=>document.getElementById('localVideo').videoWidth>0);
+    await visible(page,'#record');await page.locator('#record').click();
+    await page.waitForFunction(()=>document.getElementById('record').getAttribute('aria-pressed')==='true');
+  }
+  await host.waitForTimeout(2200);
+  const automaticDownloads=[host,guest].map(page=>page.waitForEvent('download',{timeout:30000}));
+  await host.locator('#leave').click();
+  const recordings=await Promise.all(automaticDownloads);
+  for(const [index,page] of [host,guest].entries()){
+    await visible(page,'#lobby');await visible(page,'#recordDownload');
+    assert.match(recordings[index].suggestedFilename(),/\.(webm|mp4)$/);
+    const first=readFileSync(await recordings[index].path());
+    assert(first.length>1024,'Recording file was empty or truncated');
+    const [again]=await Promise.all([page.waitForEvent('download'),page.locator('#recordFile').click()]);
+    assert.deepEqual(readFileSync(await again.path()),first,'Manual download after closure differs from original');
+  }
+  console.log('Recording smoke: host and guest downloaded active recordings after host closed the room, then downloaded the same file again from the lobby.');
   await visible(host,'#lobby');await visible(guest,'#lobby');
   assert.equal(await guest.locator('#meetingEnded').innerText(),'L’organisateur a terminé la réunion.');
   assert.equal(await guest.evaluate(()=>location.hash),'');
