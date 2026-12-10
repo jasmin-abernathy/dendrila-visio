@@ -149,3 +149,5 @@ footer a{color:var(--green)}
 #recipientList label{display:flex;align-items:center;gap:.4rem}
 #recipientList input{width:auto;min-height:0}
 #inviteMessage{width:100%;font:inherit;border:1px solid #9db5a8;border-radius:.65rem;padding:.65rem .85rem;resize:vertical}
+
+.recipientRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.45rem;padding:.4rem 0;border-bottom:1px solid var(--line)}

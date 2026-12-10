@@ -189,10 +189,13 @@ CREATE TABLE IF NOT EXISTS recording_rooms(room TEXT PRIMARY KEY REFERENCES room
 CREATE TABLE IF NOT EXISTS recorders(peer TEXT PRIMARY KEY REFERENCES peers(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS scheduled_rooms(invite TEXT PRIMARY KEY,host_key TEXT UNIQUE NOT NULL,starts INTEGER NOT NULL,expires INTEGER NOT NULL,recording INTEGER NOT NULL,title TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS scheduled_access(invite TEXT NOT NULL,code TEXT NOT NULL,peer TEXT REFERENCES peers(id) ON DELETE SET NULL,PRIMARY KEY(invite,code));
+CREATE TABLE IF NOT EXISTS scheduled_manual(invite TEXT NOT NULL,token TEXT NOT NULL,code TEXT NOT NULL,PRIMARY KEY(invite,token));
 CREATE TABLE IF NOT EXISTS scheduled_recipients(invite TEXT NOT NULL REFERENCES scheduled_rooms(invite) ON DELETE CASCADE,email TEXT NOT NULL,code TEXT NOT NULL,sent INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(invite,email));
 CREATE TABLE IF NOT EXISTS locked_rooms(room TEXT PRIMARY KEY NOT NULL REFERENCES rooms(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS ended_sessions(auth TEXT PRIMARY KEY NOT NULL,expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ended_sessions_expires ON ended_sessions(expires);
+CREATE TABLE IF NOT EXISTS organizer_password(config_key TEXT PRIMARY KEY,hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS organizer_recovery(token TEXT PRIMARY KEY,config_key TEXT NOT NULL,expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NULL,n INTEGER NOT NULL);");
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
     $now=time();
@@ -203,12 +206,42 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
     stmt($db,'DELETE FROM signals WHERE created<?',[$now-180]);
     stmt($db,'DELETE FROM scheduled_rooms WHERE expires<=?',[$now]);
     $db->exec('DELETE FROM scheduled_access WHERE invite NOT IN (SELECT invite FROM scheduled_rooms UNION SELECT invite FROM rooms)');
+    $db->exec('DELETE FROM scheduled_manual WHERE invite NOT IN (SELECT invite FROM scheduled_rooms UNION SELECT invite FROM rooms)');
     stmt($db,'DELETE FROM attempts WHERE until<=?',[$now]);
+    stmt($db,'DELETE FROM organizer_recovery WHERE expires<=?',[$now]);
+    // A deliberate change to the private config restores administrator control.
+    $organizerEmail=strtolower(trim((string)($config['organizer_identifier']??'')));
+    $configKey=digest($organizerEmail."\n".$config['password_hash']);
+    stmt($db,'DELETE FROM organizer_recovery WHERE config_key<>?',[$configKey]);
+    stmt($db,'DELETE FROM organizer_password WHERE config_key<>?',[$configKey]);
     stmt($db,'DELETE FROM ended_sessions WHERE expires<=?',[$now]);
     // Expiration must survive an invalid/expired poll or join that rolls back the action.
     $db->exec('COMMIT'); $tx=false;
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
-    if (in_array($action,['create','schedule'],true)) {
+    if ($action==='requestRecovery') {
+        $email=strtolower(trim(field($a,'email',254)));
+        $result=['ok'=>true];
+        // Generic response for all inputs; only the configured mailbox can receive a link.
+        if(filter_var($organizerEmail,FILTER_VALIDATE_EMAIL)&&hash_equals($organizerEmail,$email)){
+            $bucket=hash_hmac('sha256','organizer-recovery:'.$organizerEmail,$config['rate_secret']);
+            $lim=row($db,'SELECT n FROM attempts WHERE bucket=?',[$bucket]);
+            if(!$lim||(int)$lim['n']<3){
+                stmt($db,'INSERT INTO attempts(bucket,until,n) VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET n=n+1',[$bucket,$now+1800]);
+                $recoveryToken=secret();
+                stmt($db,'INSERT INTO organizer_recovery VALUES(?,?,?)',[digest($recoveryToken),$configKey,$now+1800]);
+            }
+        }
+    } elseif ($action==='resetPassword') {
+        $token=keyfield($a,'resetToken');$password=field($a,'password',72);
+        if(strlen($password)<12||!preg_match('//u',$password)||str_contains($password,"\0"))reject(400,'Choisissez au moins 12 caractères (72 octets maximum).');
+        if(!row($db,'SELECT token FROM organizer_recovery WHERE token=? AND config_key=? AND expires>?',[digest($token),$configKey,$now]))reject(400,'Lien de récupération invalide ou expiré.');
+        stmt($db,'INSERT INTO organizer_password(config_key,hash) VALUES(?,?) ON CONFLICT(config_key) DO UPDATE SET hash=excluded.hash',[$configKey,password_hash($password,PASSWORD_DEFAULT)]);
+        stmt($db,'DELETE FROM organizer_recovery WHERE config_key=?',[$configKey]);
+        // Reset the normal login throttle only for the browser that completed recovery.
+        $bucket=hash_hmac('sha256',$_SERVER['REMOTE_ADDR']??'unknown',$config['rate_secret']);
+        stmt($db,'DELETE FROM attempts WHERE bucket=?',[$bucket]);
+        $result=['ok'=>true];
+    } elseif (in_array($action,['create','schedule'],true)) {
         // Count all creation attempts, committing before password verification.
         $bucket=hash_hmac('sha256',$_SERVER['REMOTE_ADDR']??'unknown',$config['rate_secret']);
         $lim=row($db,'SELECT n FROM attempts WHERE bucket=?',[$bucket]);
@@ -218,7 +251,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $password=field($a,'password',256);
         $identifier=trim(field($a,'identifier',254));
         if (!empty($config['organizer_identifier']) && !hash_equals(strtolower((string)$config['organizer_identifier']),strtolower($identifier))) reject(403,'Identifiant ou code organisateur incorrect.');
-        if (!password_verify($password,$config['password_hash'])) reject(403,'Code organisateur incorrect.');
+        if (!password_verify($password,row($db,'SELECT hash FROM organizer_password WHERE config_key=?',[$configKey])['hash']??$config['password_hash'])) reject(403,'Code organisateur incorrect.');
         $name=namefield($a);
         $db->exec('BEGIN IMMEDIATE'); $tx=true;
         if ((int)$db->query('SELECT COUNT(*) FROM rooms')->fetchColumn()>=100) reject(503,'Capacité de salons atteinte.');
@@ -250,12 +283,21 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         if ($recording) stmt($db,'INSERT INTO recording_rooms VALUES(?)',[$room]);
         $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires,'iceServers'=>$config['ice_servers']??[]];
         }
-    } elseif (in_array($action,['inviteList','notify'],true)) {
+    } elseif (in_array($action,['inviteList','notify','manualLink'],true)) {
         $invite=keyfield($a,'invite');$hostKey=keyfield($a,'hostKey');$hash=digest($invite);
         $planned=row($db,'SELECT * FROM scheduled_rooms WHERE invite=? AND host_key=?',[$hash,digest($hostKey)]);
         if(!$planned) reject(404,'Invitation organisateur invalide ou réunion déjà ouverte.');
         $recipients=stmt($db,'SELECT email,sent FROM scheduled_recipients WHERE invite=? ORDER BY email',[$hash])->fetchAll(PDO::FETCH_ASSOC);
         $result=['invitations'=>array_map(static fn($r)=>['email'=>$r['email'],'sent'=>(int)$r['sent']===1],$recipients)];
+        if($action==='manualLink'){
+            $email=field($a,'email',254);
+            $recipient=row($db,'SELECT code FROM scheduled_recipients WHERE invite=? AND email=?',[$hash,$email]);
+            if(!$recipient)reject(404,'Destinataire inconnu.');
+            // Stable opaque link credential distinct from the participant's typed code.
+            $manual=hash_hmac('sha256','manual:'.$hash.':'.$email,$config['rate_secret']);
+            stmt($db,'INSERT INTO scheduled_manual(invite,token,code) VALUES(?,?,?) ON CONFLICT(invite,token) DO UPDATE SET code=excluded.code',[$hash,digest($manual),$recipient['code']]);
+            $result=['access'=>$manual];
+        }
         if($action==='notify'){
             $selection=$a['recipients']??null;$message=trim(field($a,'message',4000));$subject=trim(field($a,'subject',160));
             if(!is_array($selection)||!array_is_list($selection)||!$selection||count($selection)>$capacity-1) reject(400,'Sélectionnez les destinataires.');
@@ -267,6 +309,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
                 if(!$recipient||((int)$recipient['sent']===1||(int)$recipient['sent']>$now-120)) reject(409,'Destinataire déjà notifié ou indisponible.');
                 $code=bin2hex(random_bytes(16));
                 stmt($db,'UPDATE scheduled_access SET code=? WHERE invite=? AND code=?',[digest($code),$hash,$recipient['code']]);
+                stmt($db,'UPDATE scheduled_manual SET code=? WHERE invite=? AND code=?',[digest($code),$hash,$recipient['code']]);
                 stmt($db,'UPDATE scheduled_recipients SET code=?,sent=? WHERE invite=? AND email=?',[digest($code),$now,$hash,$email]);
                 $pendingMail[$email]=$code;
             }
@@ -305,6 +348,14 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $access=false;
         if (row($db,'SELECT code FROM scheduled_access WHERE invite=?',[digest($invite)]) && !($old&&(int)$old['host'])) {
             if($old) $access=row($db,'SELECT * FROM scheduled_access WHERE invite=? AND peer=?',[digest($invite),$old['id']]);
+            if(!$access){
+                $manual=field($a,'access',64);
+                if(preg_match('/^[a-f0-9]{64}$/D',$manual)){
+                    $access=row($db,'SELECT a.* FROM scheduled_manual m JOIN scheduled_access a ON a.invite=m.invite AND a.code=m.code WHERE m.invite=? AND m.token=?',[digest($invite),digest($manual)]);
+                    if(!$access)reject(403,'Lien individuel invalide.');
+                    if($access['peer']!==null)reject(409,'Ce lien est déjà utilisé par un participant connecté.');
+                }
+            }
             if(!$access) {
                 $code=strtolower(trim(field($a,'code',64)));
                 if(!preg_match('/^[a-f0-9]{32}$/D',$code)) reject(403,'Code individuel requis.');
@@ -391,6 +442,16 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $result['locked']=(bool)row($db,'SELECT room FROM locked_rooms WHERE room=?',[$roomId]);
     }
     $db->exec('COMMIT'); $tx=false;
+    // Only the configured organizer receives this one-time link; never return it via JSON.
+    if($action==='requestRecovery'&&isset($recoveryToken)){
+        $origin=rtrim((string)($config['origin']??''),'/');
+        $sender=$config['invitation_from']??$organizerEmail;
+        if(filter_var($sender,FILTER_VALIDATE_EMAIL)&&function_exists('mail')){
+            $subject='=?UTF-8?B?'.base64_encode('Dendrila Visio — récupération organisateur').'?=';
+            $body="Identifiant organisateur : ".$organizerEmail."\n\nPour choisir un nouveau code, ouvrez ce lien valable 30 minutes :\n".$origin."/#reset=".$recoveryToken."\n\nSi vous n’avez pas demandé cette récupération, ignorez ce message.";
+            try{@mail($organizerEmail,$subject,$body,['From'=>$sender,'Content-Type'=>'text/plain; charset=UTF-8']);}catch(Throwable $e){}
+        }
+    }
     // Notification is an explicit organizer action. Codes never leave the server
     // except in the corresponding recipient's email; even the organizer sees only status.
     if($action==='notify'){
@@ -401,7 +462,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $mailSubject='=?UTF-8?B?'.base64_encode($subject).'?=';
         $when=gmdate('d/m/Y à H:i',(int)$planned['starts']).' UTC';
         foreach($pendingMail as $email=>$code){
-            $body=($message!==''?$message."\n\n":'')."Réunion : ".$planned['title']."\nDate : ".$when."\nLien : ".$link."\nVotre code individuel : ".$code."\n\nVous pouvez tester votre caméra et votre audio avant l’ouverture. Conservez votre code privé.\n";
+            $body=($message!==''?$message."\n\n":'')."Réunion : ".$planned['title']."\nDate : ".$when."\nLien : ".$link."\nVotre code individuel : ".$code."\n\nOuvrez le lien pour tester votre caméra et votre audio et ajouter la réunion à votre agenda (.ics). Conservez votre code privé.\n";
             $sent=false;
             if($validSender&&($config['send_invitation_mail']??true)===true&&function_exists('mail')){
                 try{$sent=@mail($email,$mailSubject,$body,['From'=>$sender,'Content-Type'=>'text/plain; charset=UTF-8']);}catch(Throwable $e){}

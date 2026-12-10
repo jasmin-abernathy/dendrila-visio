@@ -273,6 +273,7 @@ $('testSound').onclick=async()=>{
   }
 };
 
+function manualAccess(){return new URLSearchParams(location.hash.slice(1)).get('access')||'';}
 function hostKey(){return new URLSearchParams(location.hash.slice(1)).get('host')||'';}
 function configureSchedule(){
   const planning=!invitePattern.test(invitation())&&$('schedule').checked;
@@ -281,17 +282,27 @@ function configureSchedule(){
   $('enter').textContent=planning?'Programmer la réunion':invitePattern.test(invitation())?(invitePattern.test(hostKey())?'Ouvrir la réunion programmée':'Rejoindre le salon'):'Créer une réunion';
 }
 $('schedule').onchange=configureSchedule;
+function setCalendar(anchor,title,starts,link,uid){
+  const stamp=t=>new Date(t*1000).toISOString().replace(/[-:]|\.\d{3}/g,'');
+  const esc=t=>String(t).replace(/\\/g,'\\\\').replace(/[,;]/g,'\\$&').replace(/\r?\n/g,'\\n');
+  // Fold at 75 UTF-8 octets without splitting a Unicode code point.
+  const encoder=new TextEncoder();
+  const fold=line=>{
+    let result='',length=0;
+    for(const char of line){const size=encoder.encode(char).length;if(length+size>75){result+='\r\n ';length=1;}result+=char;length+=size;}
+    return result;
+  };
+  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Dendrila//Visio//FR','CALSCALE:GREGORIAN','BEGIN:VEVENT','UID:'+uid+'@dendrila-visio','DTSTAMP:'+stamp(Date.now()/1000),'DTSTART:'+stamp(starts),'SUMMARY:'+esc(title),'DESCRIPTION:'+esc('Lien de participation personnel : '+link),'URL:'+link,'END:VEVENT','END:VCALENDAR',''];
+  if(anchor.href.startsWith('blob:'))URL.revokeObjectURL(anchor.href);
+  anchor.href=URL.createObjectURL(new Blob([lines.map(fold).join('\r\n')],{type:'text/calendar;charset=utf-8'}));
+}
 function showSchedule(data){
   const guest=inviteUrl(data.invite),host=guest+'&host='+data.hostKey;
   const when=new Date(data.starts*1000).toLocaleString();
   $('scheduleInfo').textContent=data.title+' — '+when+'. Ouverture possible 15 minutes avant.';
   $('guestLink').value=guest;$('hostLink').value=host;
   $('emailInvite').href='mailto:?subject='+encodeURIComponent(data.title)+'&body='+encodeURIComponent('Bonjour,\nRéunion prévue le '+when+'.\nLien de participation : '+guest+'\n');
-  const stamp=t=>new Date(t*1000).toISOString().replace(/[-:]|\.\d{3}/g,'');
-  const esc=t=>t.replace(/\\/g,'\\\\').replace(/[,;]/g,'\\$&').replace(/\r?\n/g,'\\n');
-  const content=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Dendrila//Visio//FR','BEGIN:VEVENT','UID:'+data.invite+'@dendrila-visio','DTSTAMP:'+stamp(Date.now()/1000),'DTSTART:'+stamp(data.starts),'SUMMARY:'+esc(data.title),'DESCRIPTION:'+esc('Lien participant : '+guest),'END:VEVENT','END:VCALENDAR',''].join('\r\n');
-  if($('calendarInvite').href.startsWith('blob:'))URL.revokeObjectURL($('calendarInvite').href);
-  $('calendarInvite').href=URL.createObjectURL(new Blob([content],{type:'text/calendar;charset=utf-8'}));
+  setCalendar($('calendarInvite'),data.title,data.starts,host,data.invite);
   showRecipients(data.invitations||[],data.invite,data.hostKey,data.title);
   $('emailInvite').hidden=!!data.invitations?.length;
   $('scheduleResult').hidden=false;
@@ -309,7 +320,17 @@ function showRecipients(items,invite,key,title){
     const row=document.createElement('label'),check=document.createElement('input');
     check.type='checkbox';check.value=item.email;check.disabled=item.sent;
     row.append(check,' '+item.email+(item.sent?' — envoi accepté':' — non notifié'));
-    list.append(row);
+    const copy=document.createElement('button');copy.type='button';copy.textContent='Copier le lien individuel';
+    copy.onclick=async()=>{
+      copy.disabled=true;
+      try{
+        const r=await api('manualLink',{invite,hostKey:key,email:item.email},null);
+        const link=inviteUrl(invite)+'&access='+r.access;
+        try{await navigator.clipboard.writeText(link);$('notifyStatus').textContent='Lien individuel copié pour '+item.email+'. Aucun e-mail envoyé.';}
+        catch{window.prompt('Copiez ce lien individuel :',link);}
+      }catch(e){$('notifyStatus').textContent=e.message;}finally{copy.disabled=false;}
+    };
+    const itemRow=document.createElement('div');itemRow.className='recipientRow';itemRow.append(row,copy);list.append(itemRow);
   }
   $('sendSelected').disabled=!items.some(x=>!x.sent);
 }
@@ -336,12 +357,14 @@ async function refreshLobby(epoch){
     const data=await api('lobby',{invite:key},null);
     if(current||epoch!==lobbyEpoch)return;
     const host=invitePattern.test(hostKey());
-    $('codeField').hidden=host||!data.requiresCode;
+    $('codeField').hidden=host||!data.requiresCode||invitePattern.test(manualAccess());
     $('lobbyStatus').hidden=false;
     const waiting=data.state==='waiting';
     const when=data.starts?new Date(data.starts*1000).toLocaleString():'';
     $('lobbyStatus').textContent=waiting?data.title+' — '+when+' · '+(host?'Ouverture possible 15 minutes avant.':'En attente de l’organisateur. Testez votre matériel en attendant.'):'Le salon est ouvert.';
     $('enter').disabled=waiting&&(!host||Date.now()/1000<data.starts-900);
+    $('guestCalendar').hidden=!waiting;
+    if(waiting)setCalendar($('guestCalendar'),data.title,data.starts,location.href,key);
     if(host&&waiting&&!notifyContext){
       const privateKey=hostKey();
       try{
@@ -352,18 +375,40 @@ async function refreshLobby(epoch){
   }catch(e){if(epoch!==lobbyEpoch||current)return;$('lobbyStatus').hidden=false;$('lobbyStatus').textContent=e.message;$('enter').disabled=false;}
   if(epoch===lobbyEpoch&&!current)lobbyTimer=setTimeout(()=>refreshLobby(epoch),15000);
 }
+function recoveryToken(){return new URLSearchParams(location.hash.slice(1)).get('reset')||'';}
+$('recoveryForm').addEventListener('submit',async e=>{
+  e.preventDefault();$('recoverySend').disabled=true;
+  try{
+    await api('requestRecovery',{email:$('recoveryEmail').value.trim()},null);
+    $('recoveryStatus').textContent='Si cette adresse correspond à l’organisateur, un lien de récupération vous sera envoyé. Vérifiez aussi vos courriers indésirables.';
+  }catch(e){$('recoveryStatus').textContent=e.message;}finally{$('recoverySend').disabled=false;}
+});
+$('resetForm').addEventListener('submit',async e=>{
+  e.preventDefault();const password=$('newPassword').value,token=recoveryToken();
+  if(password!==$('confirmPassword').value){$('resetStatus').textContent='Les deux codes ne correspondent pas.';return;}
+  if(new TextEncoder().encode(password).length>72){$('resetStatus').textContent='Le code ne doit pas dépasser 72 octets.';return;}
+  $('resetSubmit').disabled=true;
+  try{
+    await api('resetPassword',{resetToken:token,password},null);$('newPassword').value='';$('confirmPassword').value='';
+    history.replaceState(null,'',location.pathname);configureLobby();$('recoveryDetails').open=true;
+    $('recoveryStatus').textContent='Votre code a été réinitialisé. Vous pouvez maintenant créer une réunion.';
+  }catch(e){$('resetStatus').textContent=e.message;}finally{$('resetSubmit').disabled=false;}
+});
 function configureLobby(){
-  const guest=invitePattern.test(invitation());
+  const guest=invitePattern.test(invitation()),reset=invitePattern.test(recoveryToken());
+  $('resetPanel').hidden=!reset;$('entry').hidden=reset;$('recoveryDetails').hidden=guest||reset;
+  $('deviceTest').hidden=reset;
+  if(reset){$('deviceTest').open=false;$('scheduleResult').hidden=true;$('newPassword').focus();}
   if(guest)$('scheduleResult').hidden=true;notifyContext=null;$('individualInvites').hidden=true;
-  $('hostFields').hidden=guest;$('password').required=!guest;$('joinManual').hidden=guest;
+  $('hostFields').hidden=guest;$('password').required=!guest;$('joinManual').hidden=guest||reset;
   $('welcome').textContent=guest?'Vous êtes invité à une réunion.':'Votre réunion, simplement.';
   configureSchedule();
   clearTimeout(lobbyTimer);lobbyEpoch++;$('enter').disabled=false;
-  $('lobbyStatus').hidden=true;$('codeField').hidden=true;
+  $('lobbyStatus').hidden=true;$('guestCalendar').hidden=true;$('codeField').hidden=true;
   if(guest){$('guestCode').value='';$('deviceTest').open=true;void refreshLobby(lobbyEpoch);}
 }
 configureLobby();
-$('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'');configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
+$('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'')+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('access')||'')?'&access='+new URLSearchParams(u.hash.slice(1)).get('access'):'');configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
 window.addEventListener('hashchange',()=>{if(!current)configureLobby();});
 $('entry').addEventListener('submit',async e=>{
   e.preventDefault();error('');$('meetingEnded').hidden=true;
@@ -379,10 +424,10 @@ $('entry').addEventListener('submit',async e=>{
       const planned=await api('schedule',{name,password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked},null);
       showSchedule(planned);$('password').value='';return;
     }
-    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked},null);
+    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),access:manualAccess(),previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked},null);
     clearTimeout(lobbyTimer);lobbyEpoch++;stopDeviceTest();$('deviceTest').open=false;
     $('scheduleResult').hidden=true;$('individualInvites').hidden=true;notifyContext=null;updateRecording(current);
-    current.name=name;resetHands();refreshPinOptions();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite));
+    current.name=name;resetHands();refreshPinOptions();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite)+(invitePattern.test(manualAccess())?'&access='+manualAccess():''));
     $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('lock').hidden=!current.host;setRoomLocked(current.locked);$('share').hidden=typeof navigator.share!=='function';$('leave').textContent=current.host?'Terminer pour tout le monde':'Quitter';
     stopped=false;ack=0;failures=0;startSessionWatchdog();updateTileLayout();startSpeakerTracking();startVideoHealth();status('Recherche des participants…');poll();
   }catch(e){error(e.message);}finally{$('enter').disabled=false;}
