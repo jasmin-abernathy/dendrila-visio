@@ -1,6 +1,6 @@
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,rmSync,mkdirSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,rmSync,mkdirSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawn,execFileSync} from 'node:child_process';
@@ -472,6 +472,21 @@ try{
   assert.equal(await unsupported.locator('#screenHint').evaluate(e=>e.hidden),false);
   assert.match(await unsupported.locator('#screenHint').textContent(),/ordinateur/);
   await unsupported.close();
+  // The participant can receive a manual link, wait, test devices and save an ICS without email.
+  const scheduled=await host.evaluate(async pwd=>{
+    const planned=await api('schedule',{name:'Host',password:pwd,title:'Réunion de préparation',starts:Math.floor(Date.now()/1000)+3600,participants:['guest@example.invalid']},null);
+    const manual=await api('manualLink',{invite:planned.invite,hostKey:planned.hostKey,email:'guest@example.invalid'},null);
+    return {link:inviteUrl(planned.invite)+'&access='+manual.access};
+  },password);
+  await guest.goto(scheduled.link);
+  await visible(guest,'#guestCalendar');
+  assert.equal(await guest.locator('#enter').isDisabled(),true);
+  assert.equal(await guest.locator('#codeField').isVisible(),false);
+  assert.equal(await guest.locator('#deviceTest').evaluate(e=>e.open),true);
+  const [calendarDownload]=await Promise.all([guest.waitForEvent('download'),guest.locator('#guestCalendar').click()]);
+  const ics=readFileSync(await calendarDownload.path(),'utf8').replace(/\r\n /g,'');
+  assert(ics.includes('BEGIN:VCALENDAR')&&ics.includes('SUMMARY:Réunion de préparation')&&ics.includes(scheduled.link)&&ics.includes('DTSTART:'));
+  await dimensions(guest,'scheduled-lobby');
   assert.deepEqual(errors,[]);
   console.log('Browser smoke: two real WebRTC peers, bidirectional decoded video, explicit sender streams, RTP health, rendering recovery and independent remote audio, bidirectional data channel, media controls, requested microphone echo/noise/gain processing, remote shared-screen pixels and camera restoration, unsupported capture detection, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{

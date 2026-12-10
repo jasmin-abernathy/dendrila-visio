@@ -104,7 +104,7 @@ minutes avant le rendez-vous, et ne doit jamais être transmis aux invités.
 L'invitation reste en attente jusqu'à l'ouverture et expire si elle n'est pas
 utilisée dans les 24 heures suivant le rendez-vous. La page d'attente affiche
 la date dans le fuseau local, permet de tester caméra, micro et sortie audio
-sans transmettre de flux, et actualise l'état toutes les 15 secondes.
+sans transmettre de flux, et actualise l'état toutes les 15 secondes. Chaque invité peut télécharger un fichier ICS depuis la page d'attente (compatible Apple Calendrier et autres agendas). Le fichier reprend son lien personnel ; ne le transmettez pas à une autre personne.
 
 Facultativement, indiquez une adresse e-mail par invité (dans la limite de
 capacité du salon, organisateur compris). Aucun courriel ne part automatiquement :

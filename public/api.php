@@ -462,7 +462,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $mailSubject='=?UTF-8?B?'.base64_encode($subject).'?=';
         $when=gmdate('d/m/Y à H:i',(int)$planned['starts']).' UTC';
         foreach($pendingMail as $email=>$code){
-            $body=($message!==''?$message."\n\n":'')."Réunion : ".$planned['title']."\nDate : ".$when."\nLien : ".$link."\nVotre code individuel : ".$code."\n\nVous pouvez tester votre caméra et votre audio avant l’ouverture. Conservez votre code privé.\n";
+            $body=($message!==''?$message."\n\n":'')."Réunion : ".$planned['title']."\nDate : ".$when."\nLien : ".$link."\nVotre code individuel : ".$code."\n\nOuvrez le lien pour tester votre caméra et votre audio et ajouter la réunion à votre agenda (.ics). Conservez votre code privé.\n";
             $sent=false;
             if($validSender&&($config['send_invitation_mail']??true)===true&&function_exists('mail')){
                 try{$sent=@mail($email,$mailSubject,$body,['From'=>$sender,'Content-Type'=>'text/plain; charset=UTF-8']);}catch(Throwable $e){}

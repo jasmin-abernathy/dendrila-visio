@@ -282,17 +282,27 @@ function configureSchedule(){
   $('enter').textContent=planning?'Programmer la réunion':invitePattern.test(invitation())?(invitePattern.test(hostKey())?'Ouvrir la réunion programmée':'Rejoindre le salon'):'Créer une réunion';
 }
 $('schedule').onchange=configureSchedule;
+function setCalendar(anchor,title,starts,link,uid){
+  const stamp=t=>new Date(t*1000).toISOString().replace(/[-:]|\.\d{3}/g,'');
+  const esc=t=>String(t).replace(/\\/g,'\\\\').replace(/[,;]/g,'\\$&').replace(/\r?\n/g,'\\n');
+  // Fold at 75 UTF-8 octets without splitting a Unicode code point.
+  const encoder=new TextEncoder();
+  const fold=line=>{
+    let result='',length=0;
+    for(const char of line){const size=encoder.encode(char).length;if(length+size>75){result+='\r\n ';length=1;}result+=char;length+=size;}
+    return result;
+  };
+  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Dendrila//Visio//FR','CALSCALE:GREGORIAN','BEGIN:VEVENT','UID:'+uid+'@dendrila-visio','DTSTAMP:'+stamp(Date.now()/1000),'DTSTART:'+stamp(starts),'SUMMARY:'+esc(title),'DESCRIPTION:'+esc('Lien de participation personnel : '+link),'URL:'+link,'END:VEVENT','END:VCALENDAR',''];
+  if(anchor.href.startsWith('blob:'))URL.revokeObjectURL(anchor.href);
+  anchor.href=URL.createObjectURL(new Blob([lines.map(fold).join('\r\n')],{type:'text/calendar;charset=utf-8'}));
+}
 function showSchedule(data){
   const guest=inviteUrl(data.invite),host=guest+'&host='+data.hostKey;
   const when=new Date(data.starts*1000).toLocaleString();
   $('scheduleInfo').textContent=data.title+' — '+when+'. Ouverture possible 15 minutes avant.';
   $('guestLink').value=guest;$('hostLink').value=host;
   $('emailInvite').href='mailto:?subject='+encodeURIComponent(data.title)+'&body='+encodeURIComponent('Bonjour,\nRéunion prévue le '+when+'.\nLien de participation : '+guest+'\n');
-  const stamp=t=>new Date(t*1000).toISOString().replace(/[-:]|\.\d{3}/g,'');
-  const esc=t=>t.replace(/\\/g,'\\\\').replace(/[,;]/g,'\\$&').replace(/\r?\n/g,'\\n');
-  const content=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Dendrila//Visio//FR','BEGIN:VEVENT','UID:'+data.invite+'@dendrila-visio','DTSTAMP:'+stamp(Date.now()/1000),'DTSTART:'+stamp(data.starts),'SUMMARY:'+esc(data.title),'DESCRIPTION:'+esc('Lien participant : '+guest),'END:VEVENT','END:VCALENDAR',''].join('\r\n');
-  if($('calendarInvite').href.startsWith('blob:'))URL.revokeObjectURL($('calendarInvite').href);
-  $('calendarInvite').href=URL.createObjectURL(new Blob([content],{type:'text/calendar;charset=utf-8'}));
+  setCalendar($('calendarInvite'),data.title,data.starts,host,data.invite);
   showRecipients(data.invitations||[],data.invite,data.hostKey,data.title);
   $('emailInvite').hidden=!!data.invitations?.length;
   $('scheduleResult').hidden=false;
@@ -353,6 +363,8 @@ async function refreshLobby(epoch){
     const when=data.starts?new Date(data.starts*1000).toLocaleString():'';
     $('lobbyStatus').textContent=waiting?data.title+' — '+when+' · '+(host?'Ouverture possible 15 minutes avant.':'En attente de l’organisateur. Testez votre matériel en attendant.'):'Le salon est ouvert.';
     $('enter').disabled=waiting&&(!host||Date.now()/1000<data.starts-900);
+    $('guestCalendar').hidden=!waiting;
+    if(waiting)setCalendar($('guestCalendar'),data.title,data.starts,location.href,key);
     if(host&&waiting&&!notifyContext){
       const privateKey=hostKey();
       try{
@@ -392,7 +404,7 @@ function configureLobby(){
   $('welcome').textContent=guest?'Vous êtes invité à une réunion.':'Votre réunion, simplement.';
   configureSchedule();
   clearTimeout(lobbyTimer);lobbyEpoch++;$('enter').disabled=false;
-  $('lobbyStatus').hidden=true;$('codeField').hidden=true;
+  $('lobbyStatus').hidden=true;$('guestCalendar').hidden=true;$('codeField').hidden=true;
   if(guest){$('guestCode').value='';$('deviceTest').open=true;void refreshLobby(lobbyEpoch);}
 }
 configureLobby();
