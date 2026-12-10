@@ -220,6 +220,10 @@ with tempfile.TemporaryDirectory() as d:
         assert call('lobby',invite=private['invite'])['state']=='waiting'
         call('inviteList',404,invite=private['invite'],hostKey='f'*64)
         assert call('inviteList',invite=private['invite'],hostKey=private['hostKey'])['invitations']==[first,second]
+        call('manualLink',404,invite=private['invite'],hostKey='f'*64,email=first['email'])
+        manual=call('manualLink',invite=private['invite'],hostKey=private['hostKey'],email=first['email'])['access']
+        assert len(manual)==64 and not list(mailbox.iterdir())
+        assert call('manualLink',invite=private['invite'],hostKey=private['hostKey'],email=first['email'])['access']==manual
         fields=dict(invite=private['invite'],hostKey=private['hostKey'],subject='Invitation privée',message='Texte personnalisé')
         call('notify',400,**fields,recipients=[])
         call('notify',409,**fields,recipients=['other@example.invalid'])
@@ -239,7 +243,8 @@ with tempfile.TemporaryDirectory() as d:
         assert call('lobby',invite=private['invite'])['state']=='open'
         call('join',403,name='Guest',invite=private['invite'])
         call('join',403,name='Guest',invite=private['invite'],code='0'*32)
-        invited=call('join',name='One',invite=private['invite'],code=code1)
+        call('join',403,name='Guest',invite=private['invite'],access='b'*64)
+        invited=call('join',name='One',invite=private['invite'],access=manual)
         call('join',409,name='Other',invite=private['invite'],code=code1)
         resumed=call('join',name='One',invite=private['invite'],previous=invited['token'])
         call('join',409,name='Other',invite=private['invite'],code=code1)
@@ -248,6 +253,22 @@ with tempfile.TemporaryDirectory() as d:
         call('join',name='Two',invite=private['invite'],code=code2)
         call('close',token=organizer['token'])
         call('lobby',404,invite=private['invite'])
+        # Recovery is generic, private, time-limited, and one-time.
+        before=set(mailbox.iterdir())
+        assert call('requestRecovery',email='wrong@example.invalid')=={'ok':True}
+        assert set(mailbox.iterdir())==before
+        assert call('requestRecovery',email='HOST@example.invalid')=={'ok':True}
+        recovery_mail=next(x for x in mailbox.iterdir() if x not in before).read_text()
+        assert 'host@example.invalid' in recovery_mail
+        recovery=recovery_mail.split('/#reset=')[1].splitlines()[0].strip()
+        assert len(recovery)==64
+        call('resetPassword',400,token='a'*64,password='new-secure-password')
+        call('resetPassword',400,token=recovery,password='short')
+        assert call('resetPassword',token=recovery,password='new-secure-password')=={'ok':True}
+        call('resetPassword',400,token=recovery,password='other-secure-password')
+        call('create',403,name='Host',password=pwd,identifier='host@example.invalid')
+        recovered=call('create',name='Host',password='new-secure-password',identifier='host@example.invalid')
+        call('close',token=recovered['token'])
         print('HTTP smoke: access, invitations, isolation, signal ACK and restart, room lock, authenticated hand queue ordering/isolation/rejoin/leave, capacity, organizer reload and leave, guest inactivity, host timeout, orphan purge, cascade, close, private files OK')
     finally:
         server.terminate()

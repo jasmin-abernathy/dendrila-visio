@@ -110,7 +110,7 @@ Facultativement, indiquez une adresse e-mail par invité (dans la limite de
 capacité du salon, organisateur compris). Aucun courriel ne part automatiquement :
 sélectionnez les destinataires, personnalisez l'objet et le texte, puis cliquez
 sur Envoyer. Chaque destinataire reçoit le lien commun et un code individuel
-de 32 caractères à saisir, que l'organisateur ne voit jamais. Le lien seul ne permet alors
+de 32 caractères à saisir, que l'organisateur ne voit jamais. L’organisateur peut aussi copier un lien individuel par invité, sans envoi de courriel : ce lien est personnel et permet l’accès sans saisie du code. Un même invité ne peut pas ouvrir deux sessions simultanément, qu’il utilise son lien ou son code. Le lien seul ne permet alors
 pas d'entrer. Les codes sont conservés sous forme de hachages, réutilisables
 après déconnexion mais pas simultanément par deux sessions. Les adresses sont conservées dans le stockage privé jusqu'à l'ouverture ou
 l'expiration de la réunion pour permettre les envois différés. Sans adresses, le lien commun reste
@@ -143,3 +143,13 @@ la variable d'environnement `DENDRILA_VISIO_ORGANIZER_IDENTIFIER` permet de
 renseigner cet identifiant (adresse e-mail) sans changer la procédure de
 création du code secret. L'identifiant reste facultatif sur les instances
 existantes non configurées ; les invités n'ont toujours aucun compte.
+
+### Récupération du code organisateur
+
+Si `organizer_identifier` est une adresse e-mail valide, le lien « Identifiant
+ou code organisateur oublié ? » permet de demander un lien de réinitialisation
+à cette adresse. Le lien expire après 30 minutes ; il est à usage unique et
+les demandes sont limitées. Les réponses publiques ne révèlent pas l'identifiant.
+Le nouveau mot de passe est haché dans la base privée. Une modification manuelle
+de l'identifiant ou du hachage dans le fichier de configuration invalide les
+réinitialisations précédentes et redonne priorité à la configuration.

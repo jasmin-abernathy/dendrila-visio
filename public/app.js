@@ -273,6 +273,7 @@ $('testSound').onclick=async()=>{
   }
 };
 
+function manualAccess(){return new URLSearchParams(location.hash.slice(1)).get('access')||'';}
 function hostKey(){return new URLSearchParams(location.hash.slice(1)).get('host')||'';}
 function configureSchedule(){
   const planning=!invitePattern.test(invitation())&&$('schedule').checked;
@@ -309,7 +310,17 @@ function showRecipients(items,invite,key,title){
     const row=document.createElement('label'),check=document.createElement('input');
     check.type='checkbox';check.value=item.email;check.disabled=item.sent;
     row.append(check,' '+item.email+(item.sent?' — envoi accepté':' — non notifié'));
-    list.append(row);
+    const copy=document.createElement('button');copy.type='button';copy.textContent='Copier le lien individuel';
+    copy.onclick=async()=>{
+      copy.disabled=true;
+      try{
+        const r=await api('manualLink',{invite,hostKey:key,email:item.email},null);
+        const link=inviteUrl(invite)+'&access='+r.access;
+        try{await navigator.clipboard.writeText(link);$('notifyStatus').textContent='Lien individuel copié pour '+item.email+'. Aucun e-mail envoyé.';}
+        catch{window.prompt('Copiez ce lien individuel :',link);}
+      }catch(e){$('notifyStatus').textContent=e.message;}finally{copy.disabled=false;}
+    };
+    const itemRow=document.createElement('div');itemRow.className='recipientRow';itemRow.append(row,copy);list.append(itemRow);
   }
   $('sendSelected').disabled=!items.some(x=>!x.sent);
 }
@@ -336,7 +347,7 @@ async function refreshLobby(epoch){
     const data=await api('lobby',{invite:key},null);
     if(current||epoch!==lobbyEpoch)return;
     const host=invitePattern.test(hostKey());
-    $('codeField').hidden=host||!data.requiresCode;
+    $('codeField').hidden=host||!data.requiresCode||invitePattern.test(manualAccess());
     $('lobbyStatus').hidden=false;
     const waiting=data.state==='waiting';
     const when=data.starts?new Date(data.starts*1000).toLocaleString():'';
@@ -352,10 +363,32 @@ async function refreshLobby(epoch){
   }catch(e){if(epoch!==lobbyEpoch||current)return;$('lobbyStatus').hidden=false;$('lobbyStatus').textContent=e.message;$('enter').disabled=false;}
   if(epoch===lobbyEpoch&&!current)lobbyTimer=setTimeout(()=>refreshLobby(epoch),15000);
 }
+function recoveryToken(){return new URLSearchParams(location.hash.slice(1)).get('reset')||'';}
+$('recoveryForm').addEventListener('submit',async e=>{
+  e.preventDefault();$('recoverySend').disabled=true;
+  try{
+    await api('requestRecovery',{email:$('recoveryEmail').value.trim()},null);
+    $('recoveryStatus').textContent='Si cette adresse correspond à l’organisateur, un lien de récupération vous sera envoyé. Vérifiez aussi vos courriers indésirables.';
+  }catch(e){$('recoveryStatus').textContent=e.message;}finally{$('recoverySend').disabled=false;}
+});
+$('resetForm').addEventListener('submit',async e=>{
+  e.preventDefault();const password=$('newPassword').value,token=recoveryToken();
+  if(password!==$('confirmPassword').value){$('resetStatus').textContent='Les deux codes ne correspondent pas.';return;}
+  if(new TextEncoder().encode(password).length>72){$('resetStatus').textContent='Le code ne doit pas dépasser 72 octets.';return;}
+  $('resetSubmit').disabled=true;
+  try{
+    await api('resetPassword',{token,password},null);$('newPassword').value='';$('confirmPassword').value='';
+    history.replaceState(null,'',location.pathname);configureLobby();$('recoveryDetails').open=true;
+    $('recoveryStatus').textContent='Votre code a été réinitialisé. Vous pouvez maintenant créer une réunion.';
+  }catch(e){$('resetStatus').textContent=e.message;}finally{$('resetSubmit').disabled=false;}
+});
 function configureLobby(){
-  const guest=invitePattern.test(invitation());
+  const guest=invitePattern.test(invitation()),reset=invitePattern.test(recoveryToken());
+  $('resetPanel').hidden=!reset;$('entry').hidden=reset;$('recoveryDetails').hidden=guest||reset;
+  $('deviceTest').hidden=reset;
+  if(reset){$('deviceTest').open=false;$('scheduleResult').hidden=true;$('newPassword').focus();}
   if(guest)$('scheduleResult').hidden=true;notifyContext=null;$('individualInvites').hidden=true;
-  $('hostFields').hidden=guest;$('password').required=!guest;$('joinManual').hidden=guest;
+  $('hostFields').hidden=guest;$('password').required=!guest;$('joinManual').hidden=guest||reset;
   $('welcome').textContent=guest?'Vous êtes invité à une réunion.':'Votre réunion, simplement.';
   configureSchedule();
   clearTimeout(lobbyTimer);lobbyEpoch++;$('enter').disabled=false;
@@ -363,7 +396,7 @@ function configureLobby(){
   if(guest){$('guestCode').value='';$('deviceTest').open=true;void refreshLobby(lobbyEpoch);}
 }
 configureLobby();
-$('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'');configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
+$('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'')+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('access')||'')?'&access='+new URLSearchParams(u.hash.slice(1)).get('access'):'');configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
 window.addEventListener('hashchange',()=>{if(!current)configureLobby();});
 $('entry').addEventListener('submit',async e=>{
   e.preventDefault();error('');$('meetingEnded').hidden=true;
@@ -379,10 +412,10 @@ $('entry').addEventListener('submit',async e=>{
       const planned=await api('schedule',{name,password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked},null);
       showSchedule(planned);$('password').value='';return;
     }
-    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked},null);
+    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),access:manualAccess(),previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked},null);
     clearTimeout(lobbyTimer);lobbyEpoch++;stopDeviceTest();$('deviceTest').open=false;
     $('scheduleResult').hidden=true;$('individualInvites').hidden=true;notifyContext=null;updateRecording(current);
-    current.name=name;resetHands();refreshPinOptions();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite));
+    current.name=name;resetHands();refreshPinOptions();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite)+(invitePattern.test(manualAccess())?'&access='+manualAccess():''));
     $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('lock').hidden=!current.host;setRoomLocked(current.locked);$('share').hidden=typeof navigator.share!=='function';$('leave').textContent=current.host?'Terminer pour tout le monde':'Quitter';
     stopped=false;ack=0;failures=0;startSessionWatchdog();updateTileLayout();startSpeakerTracking();startVideoHealth();status('Recherche des participants…');poll();
   }catch(e){error(e.message);}finally{$('enter').disabled=false;}
