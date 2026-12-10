@@ -15,7 +15,9 @@ with tempfile.TemporaryDirectory() as d:
         (p/'config.php').write_text('<?php return '+subprocess.check_output(['php','-r','echo var_export(json_decode($argv[1],true),true);',json.dumps(cfg)],text=True)+';')
     configure()
     env=dict(os.environ,DENDRILA_VISIO_CONFIG=str(p/'config.php'))
-    server=subprocess.Popen(['php','-S',f'127.0.0.1:{port}','-t',str(ROOT/'public'),str(ROOT/'tests/router.php')],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    mailbox=p/'mailbox';mailbox.mkdir()
+    sendmail=p/'sendmail';sendmail.write_text('#!/bin/sh\ncat > "$(mktemp '+str(mailbox)+'/message.XXXXXX)"\n');sendmail.chmod(0o700)
+    server=subprocess.Popen(['php','-d','sendmail_path='+str(sendmail),'-S',f'127.0.0.1:{port}','-t',str(ROOT/'public'),str(ROOT/'tests/router.php')],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def call(action, expected=200, token=None, extra_headers=None, **fields):
         headers={'Content-Type':'application/json','Origin':origin}
         if token: headers['Authorization']='Bearer '+token
@@ -206,27 +208,44 @@ with tempfile.TemporaryDirectory() as d:
         call('start',404,name='Host',invite=future['invite'],hostKey=future['hostKey'])
         call('close',token=host['token'])
         call('join',404,name='Guest',invite=future['invite'])
-        # Individual codes are distinct, required, and recoverable after a legitimate reconnect.
-        cfg['send_invitation_mail']=False;configure()
+        # Notifications are explicit, selectable, personalized and never expose codes.
+        cfg['invitation_from']='visio@example.invalid';configure()
         with sqlite3.connect(cfg['database']) as db:
             db.execute('DELETE FROM attempts')
         private=call('schedule',name='Host',password=pwd,identifier='host@example.invalid',title='Private',starts=int(time.time())+600,participants=['one@example.invalid','two@example.invalid'])
         first,second=private['invitations']
-        assert first['code']!=second['code'] and not first['sent'] and not second['sent']
+        assert first=={'email':'one@example.invalid','sent':False} and second=={'email':'two@example.invalid','sent':False}
+        assert not list(mailbox.iterdir())
         assert call('lobby',invite=private['invite'])['requiresCode']
         assert call('lobby',invite=private['invite'])['state']=='waiting'
-        call('join',409,name='Guest',invite=private['invite'],code=first['code'])
+        call('inviteList',404,invite=private['invite'],hostKey='f'*64)
+        assert call('inviteList',invite=private['invite'],hostKey=private['hostKey'])['invitations']==[first,second]
+        fields=dict(invite=private['invite'],hostKey=private['hostKey'],subject='Invitation privée',message='Texte personnalisé')
+        call('notify',400,**fields,recipients=[])
+        call('notify',409,**fields,recipients=['other@example.invalid'])
+        result=call('notify',**fields,recipients=[first['email']])
+        assert result['invitations']==[dict(first,sent=True),second]
+        files=list(mailbox.iterdir());assert len(files)==1
+        mail=files[0].read_text();assert 'one@example.invalid' in mail and 'two@example.invalid' not in mail and 'Texte personnalisé' in mail
+        code1=mail.split('Votre code individuel : ')[1].splitlines()[0].strip()
+        assert len(code1)==32 and code1 not in json.dumps(result)
+        call('notify',409,**fields,recipients=[first['email']])
+        result=call('notify',**fields,recipients=[second['email']])
+        secondMail=next(x for x in mailbox.iterdir() if x not in files).read_text()
+        code2=secondMail.split('Votre code individuel : ')[1].splitlines()[0].strip()
+        assert len(code2)==32 and code2!=code1 and code2 not in json.dumps(result)
+        call('join',409,name='Guest',invite=private['invite'],code=code1)
         organizer=call('start',name='Host',invite=private['invite'],hostKey=private['hostKey'])
         assert call('lobby',invite=private['invite'])['state']=='open'
         call('join',403,name='Guest',invite=private['invite'])
         call('join',403,name='Guest',invite=private['invite'],code='0'*32)
-        invited=call('join',name='One',invite=private['invite'],code=first['code'])
-        call('join',409,name='Other',invite=private['invite'],code=first['code'])
+        invited=call('join',name='One',invite=private['invite'],code=code1)
+        call('join',409,name='Other',invite=private['invite'],code=code1)
         resumed=call('join',name='One',invite=private['invite'],previous=invited['token'])
-        call('join',409,name='Other',invite=private['invite'],code=first['code'])
+        call('join',409,name='Other',invite=private['invite'],code=code1)
         call('leave',token=resumed['token'])
-        call('join',name='One',invite=private['invite'],code=first['code'])
-        call('join',name='Two',invite=private['invite'],code=second['code'])
+        call('join',name='One',invite=private['invite'],code=code1)
+        call('join',name='Two',invite=private['invite'],code=code2)
         call('close',token=organizer['token'])
         call('lobby',404,invite=private['invite'])
         print('HTTP smoke: access, invitations, isolation, signal ACK and restart, room lock, authenticated hand queue ordering/isolation/rejoin/leave, capacity, organizer reload and leave, guest inactivity, host timeout, orphan purge, cascade, close, private files OK')

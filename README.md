@@ -107,19 +107,21 @@ la date dans le fuseau local, permet de tester caméra, micro et sortie audio
 sans transmettre de flux, et actualise l'état toutes les 15 secondes.
 
 Facultativement, indiquez une adresse e-mail par invité (dans la limite de
-capacité du salon, organisateur compris). Chaque invité reçoit le lien commun
-et un code individuel de 32 caractères à saisir. Le lien seul ne permet alors
+capacité du salon, organisateur compris). Aucun courriel ne part automatiquement :
+sélectionnez les destinataires, personnalisez l'objet et le texte, puis cliquez
+sur Envoyer. Chaque destinataire reçoit le lien commun et un code individuel
+de 32 caractères à saisir, que l'organisateur ne voit jamais. Le lien seul ne permet alors
 pas d'entrer. Les codes sont conservés sous forme de hachages, réutilisables
-après déconnexion mais pas simultanément par deux sessions. Les adresses
-ne sont pas enregistrées dans la base. Sans adresses, le lien commun reste
+après déconnexion mais pas simultanément par deux sessions. Les adresses sont conservées dans le stockage privé jusqu'à l'ouverture ou
+l'expiration de la réunion pour permettre les envois différés. Sans adresses, le lien commun reste
 valable seul, comme auparavant.
 
 L'envoi utilise PHP mail() et la configuration de messagerie de l'hébergeur.
 Configurez une adresse expéditrice autorisée dans `invitation_from` (par défaut
 visio@nom-du-serveur), avec SPF/DKIM adaptés. Un envoi accepté par mail() ne
-garantit pas la livraison. Le récapitulatif privé permet de préparer manuellement
-chaque invitation en cas d'échec. Le réglage `send_invitation_mail` à false
-désactive l'envoi serveur. Une fois ouverte, la réunion suit les règles
+garantit pas la livraison. Le récapitulatif privé permet de réessayer les envois
+non confirmés ; le lien organisateur permet de retrouver la liste avant l'ouverture. Le réglage `send_invitation_mail` à false
+désactive l'envoi serveur ; aucun code ne sera affiché en remplacement. Une fois ouverte, la réunion suit les règles
 habituelles de fermeture et de durée maximale.
 
 L'organisateur peut aussi autoriser l'enregistrement local à la création,

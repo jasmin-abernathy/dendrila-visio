@@ -8,7 +8,7 @@ return [
     'organizer_identifier' => '',
     // Use an authorized sender on your mail server for scheduled invitations.
     // 'invitation_from' => 'visio@example.org',
-    // 'send_invitation_mail' => false, // disable server sending; manual fallback remains
+    // 'send_invitation_mail' => false, // disable server sending; codes remain private
     'rate_secret' => '',
     'database' => __DIR__.'/visio.sqlite',
     // Empty = local/direct ICE only. Set STUN and optionally TURN explicitly.
