@@ -110,6 +110,31 @@ try{
     assert(await p.evaluate(()=>[...peers.values()].every(p=>p.pc.getConfiguration().iceTransportPolicy==='relay'&&!p.verified)));
   }
   console.log('Private unavailable relay: no direct fallback or media on either side OK');
+  await Promise.all(third.map(c=>c.close()));
+  // Reopen the saved host link in a clean browser without the original management grant.
+  const booking=await browser.newContext({ignoreHTTPSErrors:true,timezoneId:'UTC'});
+  const planner=await booking.newPage();
+  planner.on('pageerror',e=>errors.push(String(e)));
+  await planner.goto(origin);
+  await planner.locator('#name').fill('Host');await planner.locator('#password').fill(pwd);
+  await planner.locator('#otp').fill(codes.shift());await planner.locator('#confidential').check();
+  await planner.locator('#schedule').check();
+  await planner.locator('#scheduleDate').fill(new Date(Date.now()+3600000).toISOString().slice(0,16));
+  await planner.locator('#enter').click();await show(planner,'#scheduleResult');
+  const ownerUrl=await planner.locator('#hostLink').inputValue(),guestUrl=await planner.locator('#guestLink').inputValue();
+  assert(!new URLSearchParams(new URL(guestUrl).hash.slice(1)).has('host'));
+  assert(await planner.locator('#calendarInvite').isHidden());assert(await planner.locator('#emailInvite').isHidden());
+  await booking.close();
+  const reopen=await browser.newPage({ignoreHTTPSErrors:true});
+  reopen.on('pageerror',e=>errors.push(String(e)));
+  await reopen.goto(ownerUrl);await show(reopen,'#cancelPlan');
+  await reopen.locator('#otp').fill(codes.shift());reopen.once('dialog',d=>d.accept());
+  await reopen.locator('#cancelPlan').click();await show(reopen,'#meetingEnded');
+  assert.match(await reopen.locator('#meetingEnded').textContent(),/annulée/);
+  await reopen.goto(guestUrl);
+  await reopen.waitForFunction(()=>document.querySelector('#lobbyStatus').textContent.includes('Invitation invalide'));
+  assert(await reopen.locator('#planActions').isHidden());
+  console.log('Private scheduling: separate links, fresh organizer factor, cancellation and expired guest link OK');
   assert.deepEqual(errors,[]);
   console.log('Private browser: real relay-only path, waiting room, verification, no media before verification, video/chat and mismatch rejection OK');
 }finally{

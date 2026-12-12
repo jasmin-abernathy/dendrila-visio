@@ -154,21 +154,55 @@ Le nouveau mot de passe est haché dans la base privée. Une modification manuel
 de l'identifiant ou du hachage dans le fichier de configuration invalide les
 réinitialisations précédentes et redonne priorité à la configuration.
 
+## Protection du compte organisateur
+
+L’administrateur peut activer un second facteur TOTP sur une instance classique
+sans changer de relais. Une fois inscrit, l’organisateur doit saisir son mot
+de passe et un code de l’application ou l’un des dix codes de secours pour
+créer ou programmer une réunion. Les invités n’ont pas besoin de compte.
+
+Le lien privé d’une réunion programmée nécessite aussi le second facteur.
+Après la programmation ou la vérification, un accès de quinze minutes permet
+de gérer cette seule réunion dans la page courante. Une fois ce délai écoulé,
+saisissez un nouveau code. L’annulation invalide les liens de cette réunion.
+
+La réinitialisation par courriel exige aussi le second facteur s’il est inscrit.
+**La réinitialisation du mot de passe et la commande « Révoquer tous les accès »
+ferment les salons et annulent les réunions programmées de cette instance.**
+L’inscription ou la rotation du facteur ferme les salons actifs mais préserve
+les réunions programmées. Consultez le [guide de déploiement](docs/deployment.md)
+pour l’inscription, la rotation et la purge par tâche planifiée.
+
 ## Mode privé renforcé (préversion expérimentale)
 
-En option lors de la création ou planification : deux personnes, relais
-Coturn privé obligatoire sans repli direct, lien d'invitation à usage unique,
-admission manuelle, empreinte DTLS comparée par un canal authentifié distinct,
-micro/caméra/écran/chat bloqués jusqu'à validation locale, pas d'enregistrement
-intégré ni de notifications par courriel en mode privé. Les connexions après
-départ ou rechargement nécessitent un nouveau salon. Le mode classique reste
-inchangé.
+Cette option est réservée à deux personnes. Elle nécessite HTTPS, une double
+authentification organisateur et un relais Coturn configuré. Elle est désactivée
+par défaut. Utilisez des données fictives pendant les essais.
 
-La préversion est désactivée par défaut et ne doit pas être utilisée pour des
-communications à haut risque. Voir [la politique de sécurité](SECURITY.md)
-et [les étapes de configuration et d'audit](docs/deployment.md).
-Les tests dédiés sont `python3 tests/private-api.py`,
-`node tests/private-verification.mjs` et, sur un Coturn de test configuré,
-`node tests/private-browser.mjs` (variables VISIO_TEST_COTURN_URL et
-VISIO_TEST_COTURN_SECRET). Ne jamais exécuter ces tests avec un secret de
-production.
+1. Créez ou programmez une réunion privée. Transmettez manuellement le lien
+   invité à la personne prévue. Gardez le lien organisateur pour vous.
+2. Admettez l’invité attendu. Le nom qu’il a saisi ne prouve pas son identité.
+   Le relais n’est communiqué à l’invité qu’après admission.
+3. Par un canal de confiance distinct, envoyez votre empreinte et demandez à
+   l’autre personne la sienne. Collez l’empreinte reçue, jamais la vôtre.
+   L’application compare les 64 caractères. En cas de discordance, arrêtez-vous
+   et vérifiez l’identité de l’autre personne hors réunion.
+4. Chaque navigateur attend que les deux utilisateurs aient confirmé la
+   comparaison avant d’autoriser le micro, la caméra, l’écran et les messages.
+   Un client modifié peut mentir sur sa propre confirmation.
+5. Pour refuser une demande ou déconnecter un invité, utilisez « Révoquer
+   l’accès et créer un nouveau lien ». Le lien précédent devient inutilisable.
+   Une nouvelle admission et une nouvelle comparaison seront nécessaires.
+   Si l’organisateur recharge la page, il doit créer une nouvelle réunion.
+
+Le mode privé utilise un titre neutre et désactive la notification par courriel,
+le calendrier et l’enregistrement intégré. Un appareil externe peut toujours
+enregistrer la conversation. Ces mesures n’ont pas été auditées indépendamment.
+Ne pas utiliser cette préversion pour des communications à haut risque.
+
+Voir [la politique de sécurité](SECURITY.md) et le [dossier de recette et
+d’audit](docs/private-review.md). Tests dédiés sur des données temporaires via
+`python3 tests/mfa-enroll.py`, `python3 tests/private-api.py`,
+`node tests/private-verification.mjs` et, sur un Coturn de test,
+`node tests/private-browser.mjs` avec VISIO_TEST_COTURN_URL et
+VISIO_TEST_COTURN_SECRET. Ne jamais utiliser un secret réel pour ces tests.

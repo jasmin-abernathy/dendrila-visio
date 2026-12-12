@@ -9,7 +9,7 @@ import zipfile
 
 FILES = (
     "LICENSE", "NOTICE.md", "README.md", "SECURITY.md", "docs/deployment.md",
-    "private/config.example.php", "tools/install.php", "tools/organizer-mfa.php",
+    "private/config.example.php", "tools/install.php",
     "public/.htaccess", "public/api.php", "public/app.js", "public/index.html",
     "public/robots.txt", "public/style.css",
 )
@@ -29,7 +29,11 @@ def create(tag, output):
         raise SystemExit("Invalid commit SHA")
     # Explicitly enumerate immutable Git blobs, never the working tree or server data.
     contents = {}
-    for path in FILES:
+    # Older immutable tags predate MFA. Require the companion files for
+    # every revision whose backend supports enrollment, including new tags.
+    has_mfa = b"VISIO_ENROLL_CONFIG" in git("show", revision + ":public/api.php")
+    extras = ("tools/organizer-mfa.php", "docs/private-review.md") if has_mfa else ()
+    for path in FILES + extras:
         entry = git("ls-tree", revision, "--", path).decode().strip()
         if not re.fullmatch(r"100(?:644|755) blob [a-f0-9]{40}\t" + re.escape(path), entry):
             raise SystemExit("Missing or nonregular distribution file: " + path)

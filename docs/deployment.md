@@ -22,6 +22,59 @@ La [page des versions](https://github.com/jasmin-abernathy/dendrila-visio/releas
 - Comparer les assets HTTPS au code validé et vérifier les réponses JSON de l'API. Restaurer les fichiers antérieurs en cas d'échec. Ne pas assimiler un déploiement à une validation sur appareil.
 - Maintenir un lien vers le code source exact de l'instance et de ses modifications, conformément à la licence AGPL. Laisser les paramètres privés, clés et scripts d'exploitation spécifiques à l'hébergeur dans un espace distinct. Le dépôt source n'a pas besoin d'accéder au serveur de production.
 
+## Double authentification de l’organisateur
+
+Une instance correspond à un compte organisateur. Effectuer l’inscription
+depuis un terminal SSH privé et non enregistré, hors réunion, avec le même
+compte système que le service. Conserver la configuration et la base hors de
+toutes les racines web. Sauvegarder la configuration et la base de façon
+cohérente. Vérifier la synchronisation de l’heure sur le serveur et le téléphone.
+
+```sh
+php tools/organizer-mfa.php /chemin/prive/config.php
+```
+
+Entrer la clé affichée dans une application TOTP (SHA-1, six chiffres,
+30 secondes). Saisir le code de l’application dans le terminal. Conserver les
+dix codes de secours hors ligne, séparément du mot de passe. Ne pas les mettre
+dans une messagerie, une capture, un ticket ou le dépôt. Confirmer en saisissant
+ACTIVER. L’opération ferme les réunions actives, préserve les réunions futures
+et invalide les liens de récupération. Le fichier `organizer-mfa.json` est
+créé à côté de la configuration en mode 0600. Attendre le prochain code.
+Le fichier et la base appartiennent à cette seule instance.
+
+Après inscription, définir `'mfa_required' => true` dans le fichier privé.
+L’application demande déjà le facteur en présence du fichier, après utilisation
+ou quand le mode privé est activé. Si la configuration exige le facteur et que
+son fichier n’est pas lisible ou est trop permissif, l’accès est refusé.
+Le processus de récupération par courriel ne déverrouille pas le second facteur.
+En cas de perte du téléphone, utiliser un code de secours puis effectuer la
+rotation depuis le terminal de confiance avec la même commande suivie de
+`--rotate`. Cette opération émet un nouveau jeu de codes. Après perte du
+fichier, refaire l’inscription sur le serveur en gardant la MFA obligatoire.
+En cas de compromission, révoquer également toutes les programmations et
+changer les identifiants. Contrôler les sauvegardes. Une copie du fichier
+permet de produire des codes TOTP.
+
+## Purge sans visite
+
+Avec le même utilisateur système et le PHP CLI de l’instance, exécuter une
+fois la commande ci-dessous et vérifier le code retour. Puis créer une tâche
+toutes les minutes. Adapter les trois chemins absolus, sans copier de secrets
+dans la crontab. Dans un panneau d’hébergement, choisir la fréquence dans
+l’interface et ne saisir que la partie après les cinq étoiles.
+
+```cron
+* * * * * DENDRILA_VISIO_CONFIG=/chemin/prive/config.php /usr/bin/php /chemin/depot/public/api.php --purge >/dev/null
+```
+
+Contrôler la dernière exécution et les erreurs. Aucun point HTTP de maintenance
+n’est ouvert. La purge supprime les signaux de plus de 180 secondes, les
+participants inactifs depuis 120 secondes, les salons expirés ou sans
+organisateur actif, les programmations expirées, les autorisations de gestion
+et liens de récupération échus. Les marqueurs anti-réutilisation restent
+en base. Le script respecte les échéances, avec le délai de la tâche planifiée.
+
 ## Préversion du mode privé renforcé
 
 Cette préversion est désactivée par défaut. Elle ne doit pas être proposée comme
@@ -82,10 +135,13 @@ des appareils réels et audit indépendant.
    administration seulement depuis le réseau administratif, renouvellement
    TLS selon la méthode choisie. Les plages étroites sont adaptées aux essais
    de faible capacité, pas à un service très fréquenté.
-4. Dans le fichier PHP privé de l'instance **de test**, renseigner le même
-   secret, l'URL TURN et TURNS, `turn_provider => 'coturn'`, puis
-   `confidential_enabled => true`. Aucun des secrets ne doit entrer dans
-   les logs, Git, captures ou invitations.
+4. Inscrire le second facteur, puis renseigner dans la configuration PHP
+   **de test** la clé `private_coturn` illustrée dans `private/config.example.php`.
+   Utiliser les URL TURN et TURNS et le secret du serveur de test. Laisser
+   `turn_provider` inchangé pour préserver le relais classique. Une instance
+   déjà sur Coturn peut omettre `private_coturn` pour utiliser le même relais.
+   Activer ensuite `'confidential_enabled' => true` sur l’instance de test.
+   Aucun secret ne doit apparaître dans les journaux, Git ou les invitations.
 5. Exécuter les tests relatifs au mode privé, tester deux réseaux physiques
    indépendants, puis Chrome/Firefox/Safari sur PC et Android/iOS. Vérifier
    dans les statistiques WebRTC que les deux candidats sélectionnés sont
@@ -99,12 +155,8 @@ des appareils réels et audit indépendant.
    supprimer les traces détaillées d'IP, demande et SDP ; conserver seulement
    les incidents strictement nécessaires, avec politique de rétention
    décidée et documentée. Vérifier les accès des prestataires et backups.
-   La purge SQLite se fait lors des requêtes, pas en l'absence de trafic :
-   planifier un appel POST anonyme valide au point d'entrée API (poll sans
-   jeton, réponse 401 attendue après nettoyage) toutes les minutes sur
-   l'instance concernée. Ne pas envoyer de jetons ni rediriger son résultat
-   dans des journaux publics. Secure-delete ne garantit pas l'effacement
-   physique des sauvegardes, journaux SQLite et SSD.
+   Activer la purge CLI décrite ci-dessus. Secure-delete ne garantit pas
+   l’effacement physique des sauvegardes, journaux SQLite et SSD.
 7. Contrôler les mises à jour, secrets, certificats et quotas. Pour suspendre
    le mode, remettre `confidential_enabled => false` ; les nouveaux salons
    privés sont refusés et le prochain poll des salons privés actifs échoue.
