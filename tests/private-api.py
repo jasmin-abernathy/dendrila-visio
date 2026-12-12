@@ -22,6 +22,16 @@ with tempfile.TemporaryDirectory() as d:
     def install_factor():
         factor.write_text(json.dumps({'key':base64.b64encode(key).decode(),'recovery':[hmac.new(key,('backup:'+c).encode(),hashlib.sha256).hexdigest() for c in codes]}))
         factor.chmod(0o600)
+    def check_private(expected):
+        db=p/'db.sqlite'
+        before=db.read_bytes() if db.exists() else None
+        check=subprocess.run(['php',str(ROOT/'public/api.php'),'--check-private'],
+              env=dict(os.environ,DENDRILA_VISIO_CONFIG=str(p/'config.php')),capture_output=True,text=True)
+        assert check.returncode==expected
+        for value in (secret,digest,base64.b64encode(key).decode(),cfg['rate_secret'],str(p),'relay.test.invalid'):
+            assert value not in check.stdout+check.stderr
+        assert before==(db.read_bytes() if db.exists() else None)
+        return check.stdout
     def totp():
         counter=int(time.time())//30
         mac=hmac.new(key,counter.to_bytes(8,'big'),hashlib.sha1).digest()
@@ -44,6 +54,12 @@ with tempfile.TemporaryDirectory() as d:
             try:urllib.request.urlopen(url,timeout=1).close();break
             except OSError:time.sleep(.1)
         else:raise RuntimeError('PHP did not start')
+        (p/'config.php').chmod(0o600)
+        assert '[À corriger] Second facteur' in check_private(1)
+        install_factor()
+        assert 'désactivé' in check_private(0)
+        assert not (p/'db.sqlite').exists()
+        factor.unlink()
         fields=dict(name='Host',password=password,confidential=True)
         call('create',503,**fields)
         cfg['confidential_enabled']=True;configure()
@@ -52,6 +68,17 @@ with tempfile.TemporaryDirectory() as d:
         cfg['private_coturn']=cfg.pop('coturn')
         cfg['turn_provider']='none'
         configure()
+        assert 'activé' in check_private(0)
+        factor.chmod(0o644)
+        assert '[À corriger] Second facteur' in check_private(1)
+        assert not call('capabilities')['privateEnabled']
+        factor.chmod(0o600)
+        cfg['private_coturn']['shared_secret']=''
+        configure()
+        assert '[À corriger] Paramètres' in check_private(1)
+        cfg['private_coturn']['shared_secret']=secret
+        configure()
+        print('Private CLI preflight: disabled and enabled modes, missing factor, permissions, missing relay, no secrets or database writes OK')
         assert call('capabilities')['mfa']
         call('create',403,**fields)
         call('create',400,**fields,recording=True,otp=codes[0])

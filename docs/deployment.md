@@ -56,6 +56,25 @@ En cas de compromission, révoquer également toutes les programmations et
 changer les identifiants. Contrôler les sauvegardes. Une copie du fichier
 permet de produire des codes TOTP.
 
+## Contrôle local avant activation
+
+Avec le compte système du service, lancer cette commande après inscription
+du second facteur et configuration du relais, en laissant si possible
+`confidential_enabled` désactivé pendant la préparation.
+
+```sh
+DENDRILA_VISIO_CONFIG=/chemin/prive/config.php php /chemin/depot/public/api.php --check-private
+```
+
+Le contrôle lit la configuration de confiance sans ouvrir la base ni
+contacter le relais. Il vérifie l’origine HTTPS, les droits des fichiers
+privés, le pilote SQLite, le second facteur et les paramètres locaux de Coturn.
+Le code de sortie 1 indique une erreur à corriger. Le code 0 est compatible
+avec un mode encore désactivé. Il ne valide ni le secret côté relais, ni
+le DNS, les certificats, le pare-feu, la tâche de purge ou les appareils.
+Vérifier séparément que tous les fichiers privés sont hors des racines web
+et que PHP utilise les mêmes réglages en ligne de commande et sur le site.
+
 ## Purge sans visite
 
 Avec le même utilisateur système et le PHP CLI de l’instance, exécuter une

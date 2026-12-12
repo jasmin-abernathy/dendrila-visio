@@ -230,8 +230,34 @@ function revokeAll(PDO $db,int $now): void {
     $db->exec('DELETE FROM scheduled_rooms; DELETE FROM scheduled_manual; DELETE FROM scheduled_access; DELETE FROM organizer_recovery;');
 }
 
+// Static CLI checks only. Run before opening SQLite, including when private mode is off.
+function checkPrivateConfig(array $config,string $configReal,string $private): never {
+    $ok=true;
+    $report=static function(bool $valid,string $label) use (&$ok): void {
+        if(!$valid)$ok=false;
+        fwrite(STDOUT,($valid?'[OK] ':'[À corriger] ').$label."\n");
+    };
+    $origin=$config['origin']??'';
+    $report(is_string($origin)&&filter_var($origin,FILTER_VALIDATE_URL)!==false
+        &&preg_match('~^https://[^@/?#]+$~D',$origin)===1,'Origine HTTPS sans chemin ni identifiants');
+    $report((fileperms($configReal)&0077)===0,'Fichier de configuration réservé au propriétaire');
+    $dbFile=$config['database'];
+    $report(in_array('sqlite',PDO::getAvailableDrivers(),true)&&is_writable($private)
+        &&(!file_exists($dbFile)||(is_file($dbFile)&&is_readable($dbFile)&&is_writable($dbFile)&&(fileperms($dbFile)&0077)===0)),
+        'Pilote SQLite, accès au dossier et droits de la base si elle existe');
+    try{mfaSettings(dirname($configReal).'/organizer-mfa.json');$factor=true;}
+    catch(Throwable $e){$factor=false;}
+    $report($factor,'Second facteur inscrit et fichier privé lisible');
+    try{confidentialIce(['confidential_enabled'=>true]+$config);$turn=true;}
+    catch(Throwable $e){$turn=false;}
+    $report($turn,'Paramètres locaux du relais Coturn privé');
+    fwrite(STDOUT,'Mode privé dans la configuration : '.(($config['confidential_enabled']??false)===true?'activé':'désactivé').".\n");
+    fwrite(STDOUT,"Contrôle local uniquement. DNS, certificats, réseau, relais réel et purge planifiée restent à vérifier.\n");
+    exit($ok?0:1);
+}
+$checking=PHP_SAPI==='cli'&&($argv[1]??'')==='--check-private';
 $enrolling=PHP_SAPI==='cli' && defined('VISIO_ENROLL_CONFIG');
-$maintenance=$enrolling||(PHP_SAPI==='cli'&&($argv[1]??'')==='--purge');
+$maintenance=$checking||$enrolling||(PHP_SAPI==='cli'&&($argv[1]??'')==='--purge');
 $db=null; $tx=false;
 try {
     if(!$maintenance){
@@ -256,6 +282,7 @@ try {
         $root=realpath($_SERVER['DOCUMENT_ROOT']);
         if ($root && ($private===$root || str_starts_with($private,$root.DIRECTORY_SEPARATOR) || str_starts_with($configReal,$root.DIRECTORY_SEPARATOR))) reject(503,'Stockage privé incorrect.');
     }
+    if($checking)checkPrivateConfig($config,$configReal,$private);
     $origin=$_SERVER['HTTP_ORIGIN']??'';
     if ($origin!=='' && $origin!==($config['origin']??'')) reject(403,'Origine refusée.');
     if(!$maintenance){
