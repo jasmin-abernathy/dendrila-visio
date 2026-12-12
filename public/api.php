@@ -85,6 +85,16 @@ function coturnIceServers(array $config,array $base): array {
 // Optional managed TURN. A private key file explicitly opts this instance in.
 // Never expose or log the permanent key. Request credentials only after valid entry
 // and after releasing the SQLite write transaction.
+function confidentialIce(array $config): array {
+    if (($config['confidential_enabled']??false)!==true || ($config['turn_provider']??'auto')!=='coturn' || !str_starts_with((string)($config['origin']??''),'https://'))
+        reject(503,'Mode expérimental indisponible : relais privé HTTPS requis.');
+    $ice=coturnIceServers($config,[]);
+    if (($ice['turnStatus']??'')!=='ready') reject(503,'Relais privé indisponible.');
+    return $ice;
+}
+function confidentialRoom(PDO $db,string $room): array|false {
+    return row($db,'SELECT * FROM confidential_rooms WHERE room=?',[$room]);
+}
 function entryIceServers(array $config,string $configReal): array {
     $base=$config['ice_servers']??[];
     $provider=$config['turn_provider']??'auto';
@@ -164,6 +174,8 @@ try {
     $public=realpath(__DIR__);
     $private=realpath(dirname($config['database']));
     $configReal=realpath($path);
+    // Refuse a database filename redirected through a symlink.
+    if(is_link($config['database']))reject(503,'Stockage privé incorrect.');
     if (!$private || !$configReal || $private===$public || str_starts_with($private,$public.DIRECTORY_SEPARATOR) || str_starts_with($configReal,$public.DIRECTORY_SEPARATOR)) reject(503,'Stockage privé incorrect.');
     if (!empty($_SERVER['DOCUMENT_ROOT'])) {
         $root=realpath($_SERVER['DOCUMENT_ROOT']);
@@ -178,13 +190,16 @@ try {
     $action=field($a,'action',24);
     umask(0077);
     $db=new PDO('sqlite:'.$config['database'],null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
-    $db->exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;');
+    $db->exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;');
     $db->exec("CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,invite TEXT UNIQUE NOT NULL,expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS peers(id TEXT PRIMARY KEY,room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,auth TEXT UNIQUE NOT NULL,name TEXT NOT NULL,host INTEGER NOT NULL,seen INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS peers_room ON peers(room);
 CREATE TABLE IF NOT EXISTS hand_queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,peer TEXT UNIQUE NOT NULL REFERENCES peers(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY AUTOINCREMENT,src TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,dst TEXT NOT NULL REFERENCES peers(id) ON DELETE CASCADE,kind TEXT NOT NULL,payload TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS signals_dst ON signals(dst,id);
+CREATE TABLE IF NOT EXISTS confidential_rooms(room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,claimed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS confidential_plans(invite TEXT PRIMARY KEY REFERENCES scheduled_rooms(invite) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS confidential_admitted(peer TEXT PRIMARY KEY REFERENCES peers(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS recording_rooms(room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS recorders(peer TEXT PRIMARY KEY REFERENCES peers(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS scheduled_rooms(invite TEXT PRIMARY KEY,host_key TEXT UNIQUE NOT NULL,starts INTEGER NOT NULL,expires INTEGER NOT NULL,recording INTEGER NOT NULL,title TEXT NOT NULL);
@@ -257,13 +272,24 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         if ((int)$db->query('SELECT COUNT(*) FROM rooms')->fetchColumn()>=100) reject(503,'Capacité de salons atteinte.');
         $recording=$a['recording']??false;
         if (!is_bool($recording)) reject(400,'Autorisation invalide.');
+        $confidential=$a['confidential']??false;
+        if(!is_bool($confidential))reject(400,'Mode invalide.');
+        if($confidential){
+            $secureIce=confidentialIce($config);
+            if($recording)reject(400,'Enregistrement interdit en mode expérimental.');
+        }
         if ($action==='schedule') {
             $starts=$a['starts']??null; $title=trim(field($a,'title',160));
             if (!is_int($starts)||$starts<=$now||$starts>$now+366*86400||$title===''||preg_match('/[\x00-\x1f\x7f]/',$title)) reject(400,'Date ou titre invalide.');
             if ((int)$db->query('SELECT COUNT(*) FROM scheduled_rooms')->fetchColumn()>=1000) reject(503,'Capacité de programmation atteinte.');
+            if($confidential)$title='Réunion privée';
             $invite=secret(); $hostKey=secret();
             stmt($db,'INSERT INTO scheduled_rooms VALUES(?,?,?,?,?,?)',[digest($invite),digest($hostKey),$starts,$starts+86400,(int)$recording,$title]);
             $emails=$a['participants']??[];
+            if($confidential){
+                if($emails!==[])reject(400,'En mode expérimental, transmettez le lien manuellement.');
+                stmt($db,'INSERT INTO confidential_plans VALUES(?)',[digest($invite)]);
+            }
             if (!is_array($emails)||!array_is_list($emails)||count($emails)>$capacity-1) reject(400,'Nombre de participants supérieur à la capacité du salon.');
             $invitations=[]; $seen=[];
             foreach($emails as $email){
@@ -276,10 +302,11 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
                 stmt($db,'INSERT INTO scheduled_recipients(invite,email,code) VALUES(?,?,?)',[digest($invite),$email,digest($code)]);
                 $invitations[]=['email'=>$email,'sent'=>false];
             }
-            $result=['invite'=>$invite,'hostKey'=>$hostKey,'starts'=>$starts,'title'=>$title,'invitations'=>$invitations];
+            $result=['invite'=>$invite,'hostKey'=>$hostKey,'starts'=>$starts,'title'=>$title,'invitations'=>$invitations,'confidential'=>$confidential];
         } else {
         $room=bin2hex(random_bytes(16)); $invite=secret(); $expires=$now+14400;
         stmt($db,'INSERT INTO rooms(id,invite,expires) VALUES(?,?,?)',[$room,digest($invite),$expires]);
+        if ($confidential) stmt($db,'INSERT INTO confidential_rooms(room) VALUES(?)',[$room]);
         if ($recording) stmt($db,'INSERT INTO recording_rooms VALUES(?)',[$room]);
         $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires,'iceServers'=>$config['ice_servers']??[]];
         }
@@ -287,6 +314,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $invite=keyfield($a,'invite');$hostKey=keyfield($a,'hostKey');$hash=digest($invite);
         $planned=row($db,'SELECT * FROM scheduled_rooms WHERE invite=? AND host_key=?',[$hash,digest($hostKey)]);
         if(!$planned) reject(404,'Invitation organisateur invalide ou réunion déjà ouverte.');
+        if(row($db,'SELECT invite FROM confidential_plans WHERE invite=?',[$hash]) && $action!=='inviteList') reject(403,'Notifications désactivées en mode expérimental.');
         $recipients=stmt($db,'SELECT email,sent FROM scheduled_recipients WHERE invite=? ORDER BY email',[$hash])->fetchAll(PDO::FETCH_ASSOC);
         $result=['invitations'=>array_map(static fn($r)=>['email'=>$r['email'],'sent'=>(int)$r['sent']===1],$recipients)];
         if($action==='manualLink'){
@@ -319,16 +347,24 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $planned=row($db,'SELECT starts,title FROM scheduled_rooms WHERE invite=?',[$hash]);
         $active=row($db,'SELECT id FROM rooms WHERE invite=?',[$hash]);
         if(!$planned&&!$active) reject(404,'Invitation invalide ou expirée.');
-        $result=['state'=>$planned?'waiting':'open','starts'=>$planned?(int)$planned['starts']:null,'title'=>$planned?$planned['title']:null,'requiresCode'=>(bool)row($db,'SELECT code FROM scheduled_access WHERE invite=?',[$hash])];
+        $result=['state'=>$planned?'waiting':'open','starts'=>$planned?(int)$planned['starts']:null,'title'=>$planned?$planned['title']:null,'requiresCode'=>(bool)row($db,'SELECT code FROM scheduled_access WHERE invite=?',[$hash]),
+            'confidential'=>$planned?(bool)row($db,'SELECT invite FROM confidential_plans WHERE invite=?',[$hash]):(bool)confidentialRoom($db,$active['id'])];
     } elseif ($action==='start') {
         $invite=keyfield($a,'invite'); $hostKey=keyfield($a,'hostKey'); $name=namefield($a);
         $planned=row($db,'SELECT * FROM scheduled_rooms WHERE invite=? AND host_key=?',[digest($invite),digest($hostKey)]);
         if (!$planned) reject(404,'Invitation organisateur invalide ou déjà utilisée.');
+        $confidential=(bool)row($db,'SELECT invite FROM confidential_plans WHERE invite=?',[digest($invite)]);
+        if(!$confidential&&($a['confidential']??false)===true)reject(409,'Ce lien ne correspond pas à une réunion privée.');
+        if($confidential){
+            if(($a['confidential']??false)!==true)reject(409,'Ouvrez le lien privé avec un navigateur compatible.');
+            $secureIce=confidentialIce($config);
+        }
         if ($now<(int)$planned['starts']-900) reject(409,'Vous pourrez ouvrir le salon 15 minutes avant la réunion.');
         if ((int)$db->query('SELECT COUNT(*) FROM rooms')->fetchColumn()>=100) reject(503,'Capacité de salons atteinte.');
         $room=bin2hex(random_bytes(16)); $expires=$now+14400;
         stmt($db,'INSERT INTO rooms VALUES(?,?,?)',[$room,digest($invite),$expires]);
-        if ($planned['recording']) stmt($db,'INSERT INTO recording_rooms VALUES(?)',[$room]);
+        if ($confidential) stmt($db,'INSERT INTO confidential_rooms(room) VALUES(?)',[$room]);
+        if ($planned['recording'] && !$confidential) stmt($db,'INSERT INTO recording_rooms VALUES(?)',[$room]);
         stmt($db,'DELETE FROM scheduled_rooms WHERE invite=?',[digest($invite)]);
         $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires];
     } elseif ($action==='join') {
@@ -339,12 +375,20 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             if ($planned) reject(409,'Réunion prévue le '.gmdate('d/m/Y à H:i',(int)$planned['starts']).' UTC. Attendez l’ouverture par l’organisateur.');
             reject(404,'Invitation invalide ou expirée.');
         }
+        $secure=confidentialRoom($db,$r['id']);
+        if(!$secure&&($a['confidential']??false)===true)reject(409,'Ce lien ne correspond pas à une réunion privée.');
+        if($secure){
+            if(($a['confidential']??false)!==true)reject(409,'Ouvrez le lien privé avec un navigateur compatible.');
+            $secureIce=confidentialIce($config);
+            if((int)$secure['claimed'])reject(409,'Invitation privée déjà utilisée. Créez une nouvelle réunion.');
+        }
         // Bound to the old authenticated peer in this room, never to a user-supplied ID.
         $previous=field($a,'previous',64);
         $old=false;
         if (preg_match('/^[a-f0-9]{64}$/D',$previous)) {
             $old=row($db,'SELECT id,host FROM peers WHERE room=? AND auth=?',[$r['id'],digest($previous)]);
         }
+        if($secure && $old)reject(409,'La reconnexion privée exige une nouvelle réunion.');
         $access=false;
         if (row($db,'SELECT code FROM scheduled_access WHERE invite=?',[digest($invite)]) && !($old&&(int)$old['host'])) {
             if($old) $access=row($db,'SELECT * FROM scheduled_access WHERE invite=? AND peer=?',[digest($invite),$old['id']]);
@@ -369,11 +413,16 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             reject(409,'L’organisateur a verrouillé les entrées.');
         if ((int)stmt($db,'SELECT COUNT(*) FROM peers WHERE room=?',[$r['id']])->fetchColumn()>=$capacity) reject(409,'Salon complet ('.$capacity.' personnes).');
         $result=addPeer($db,$r['id'],$name,$old?(int)$old['host']:0,$now)+['invite'=>$invite,'expires'=>(int)$r['expires'],'iceServers'=>$config['ice_servers']??[]];
+        if($secure)stmt($db,'UPDATE confidential_rooms SET claimed=1 WHERE room=?',[$r['id']]);
         if($access) stmt($db,'UPDATE scheduled_access SET peer=? WHERE invite=? AND code=?',[$result['peer'],digest($invite),$access['code']]);
     } else {
         $p=authenticate($db,$now);
         $id=$p['id']; $room=$p['room'];
         stmt($db,'UPDATE peers SET seen=? WHERE id=?',[$now,$id]);
+        $secure=confidentialRoom($db,$room);
+        if($secure&&($config['confidential_enabled']??false)!==true&&$action!=='leave'&&$action!=='close')reject(401,'Mode privé désactivé.');
+        $admitted=!$secure||(bool)$p['host']||(bool)row($db,'SELECT peer FROM confidential_admitted WHERE peer=?',[$id]);
+        if(!$admitted&&!in_array($action,['poll','leave'],true))reject(403,'En attente de l’admission par l’organisateur.');
         if ($action==='poll') {
             $ack=$a['ack']??0;
             if (!is_int($ack) || $ack<0) reject(400,'Curseur invalide.');
@@ -382,10 +431,23 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             $signals=stmt($db,'SELECT id,src,kind,payload FROM signals WHERE dst=? ORDER BY id LIMIT 100',[$id])->fetchAll(PDO::FETCH_ASSOC);
             foreach ($signals as &$s) { $s['id']=(int)$s['id']; $s['payload']=json_decode($s['payload'],true,16,JSON_THROW_ON_ERROR); }
             unset($s);
-            $result=['peers'=>$peers,'signals'=>$signals,'hands'=>handQueue($db,$room),'expires'=>(int)$p['expires']];
+            $waiting=[];
+            if($secure){
+                $waiting=(int)$p['host']?stmt($db,'SELECT id,name FROM peers WHERE room=? AND host=0 AND id NOT IN (SELECT peer FROM confidential_admitted)',[$room])->fetchAll(PDO::FETCH_ASSOC):[];
+                $peers=$admitted?stmt($db,'SELECT id,name,host FROM peers WHERE room=? AND (host=1 OR id IN (SELECT peer FROM confidential_admitted)) ORDER BY id',[$room])->fetchAll(PDO::FETCH_ASSOC):[['id'=>$id,'name'=>$p['name'],'host'=>0]];
+                if(!$admitted)$signals=[];
+            }
+            $result=['peers'=>$peers,'signals'=>$signals,'hands'=>$admitted?handQueue($db,$room):[],'expires'=>(int)$p['expires'],'waiting'=>$waiting,'admitted'=>$admitted];
+        } elseif ($action==='admit') {
+            if(!$secure||!(int)$p['host'])reject(403,'Action réservée à l’organisateur du salon privé.');
+            $guest=keyfield($a,'peer',32);
+            if(!row($db,'SELECT id FROM peers WHERE room=? AND id=? AND host=0',[$room,$guest]))reject(404,'Participant absent.');
+            stmt($db,'INSERT OR IGNORE INTO confidential_admitted VALUES(?)',[$guest]);
+            $result=['ok'=>true];
         } elseif ($action==='record') {
             $active=$a['active']??null;
             if (!is_bool($active)) reject(400,'État invalide.');
+            if ($secure && $active) reject(403,'Enregistrement interdit.');
             if ($active && !row($db,'SELECT room FROM recording_rooms WHERE room=?',[$room])) reject(403,'Enregistrement non autorisé.');
             if ($active) stmt($db,'INSERT OR IGNORE INTO recorders VALUES(?)',[$id]);
             else stmt($db,'DELETE FROM recorders WHERE peer=?',[$id]);
@@ -401,6 +463,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         } elseif ($action==='signal') {
             $dst=keyfield($a,'to',32); $kind=field($a,'kind',12); $payload=$a['payload']??null;
             if ($dst===$id || !row($db,'SELECT id FROM peers WHERE id=? AND room=?',[$dst,$room])) reject(404,'Participant absent.');
+            if($secure && !row($db,'SELECT id FROM peers WHERE id=? AND (host=1 OR id IN (SELECT peer FROM confidential_admitted))',[$dst]))reject(403,'Participant non admis.');
             if (!is_array($payload) || !in_array($kind,['offer','answer','ice','restart'],true)) reject(400,'Signal invalide.');
             if ($kind==='offer' || $kind==='answer') {
                 if (($payload['type']??null)!==$kind || !is_string($payload['sdp']??null) || strlen($payload['sdp'])>60000) reject(400,'Description invalide.');
@@ -437,7 +500,8 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
     }
     if (in_array($action,['create','start','join','poll'],true)) {
         $roomId=$result['room']??$room;
-        $result['recording']=(bool)row($db,'SELECT room FROM recording_rooms WHERE room=?',[$roomId]);
+        $result['confidential']=(bool)confidentialRoom($db,$roomId);
+        $result['recording']=!$result['confidential']&&(bool)row($db,'SELECT room FROM recording_rooms WHERE room=?',[$roomId]);
         $result['recorders']=stmt($db,'SELECT p.name FROM recorders r JOIN peers p ON p.id=r.peer WHERE p.room=? ORDER BY p.id',[$roomId])->fetchAll(PDO::FETCH_COLUMN);
         $result['locked']=(bool)row($db,'SELECT room FROM locked_rooms WHERE room=?',[$roomId]);
     }
@@ -471,8 +535,8 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         }
         $result=['invitations'=>array_map(static fn($r)=>['email'=>$r['email'],'sent'=>(int)$r['sent']===1],stmt($db,'SELECT email,sent FROM scheduled_recipients WHERE invite=? ORDER BY email',[$hash])->fetchAll(PDO::FETCH_ASSOC))];
     }
-    if (in_array($action,['create','start','join'],true)) $result=array_replace($result,entryIceServers($config,$configReal));
-    if (in_array($action,['create','start','join','poll'],true)) $result['maxParticipants']=$capacity;
+    if (in_array($action,['create','start','join'],true)) $result=array_replace($result,$result['confidential']?$secureIce:entryIceServers($config,$configReal));
+    if (in_array($action,['create','start','join','poll'],true)) $result['maxParticipants']=$result['confidential']?2:$capacity;
     respond(200,$result);
 } catch (ApiError $e) {
     if ($tx && $db) $db->exec('ROLLBACK');
