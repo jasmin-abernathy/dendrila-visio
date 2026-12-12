@@ -153,3 +153,22 @@ les demandes sont limitées. Les réponses publiques ne révèlent pas l'identif
 Le nouveau mot de passe est haché dans la base privée. Une modification manuelle
 de l'identifiant ou du hachage dans le fichier de configuration invalide les
 réinitialisations précédentes et redonne priorité à la configuration.
+
+## Mode privé renforcé (préversion expérimentale)
+
+En option lors de la création ou planification : deux personnes, relais
+Coturn privé obligatoire sans repli direct, lien d'invitation à usage unique,
+admission manuelle, empreinte DTLS comparée par un canal authentifié distinct,
+micro/caméra/écran/chat bloqués jusqu'à validation locale, pas d'enregistrement
+intégré ni de notifications par courriel en mode privé. Les connexions après
+départ ou rechargement nécessitent un nouveau salon. Le mode classique reste
+inchangé.
+
+La préversion est désactivée par défaut et ne doit pas être utilisée pour des
+communications à haut risque. Voir [la politique de sécurité](SECURITY.md)
+et [les étapes de configuration et d'audit](docs/deployment.md).
+Les tests dédiés sont `python3 tests/private-api.py`,
+`node tests/private-verification.mjs` et, sur un Coturn de test configuré,
+`node tests/private-browser.mjs` (variables VISIO_TEST_COTURN_URL et
+VISIO_TEST_COTURN_SECRET). Ne jamais exécuter ces tests avec un secret de
+production.
