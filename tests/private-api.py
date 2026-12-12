@@ -49,6 +49,9 @@ with tempfile.TemporaryDirectory() as d:
         cfg['confidential_enabled']=True;configure()
         call('create',503,**fields)
         install_factor()
+        cfg['private_coturn']=cfg.pop('coturn')
+        cfg['turn_provider']='none'
+        configure()
         assert call('capabilities')['mfa']
         call('create',403,**fields)
         call('create',400,**fields,recording=True,otp=codes[0])
@@ -115,6 +118,7 @@ with tempfile.TemporaryDirectory() as d:
         call('lobby',404,invite=first['invite'])
         auth=dict(password=password,name='Host')
         active=call('create',**auth,otp=codes[4])
+        assert active['iceServers']==cfg['ice_servers']
         call('revokeAll',403,password=password)
         call('revokeAll',password=password,otp=codes[5])
         call('poll',401,token=active['token'])

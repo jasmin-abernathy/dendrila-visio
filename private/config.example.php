@@ -25,6 +25,8 @@ return [
     // Enroll locally with tools/organizer-mfa.php. Private mode always requires MFA.
     'mfa_required' => false,
     // 'coturn' => ['urls'=>['turn:turn.example.org:3478?transport=udp','turns:turn.example.org:5349?transport=tcp'],'shared_secret'=>''],
+    // To keep the current classic provider, set a separate private relay instead.
+    // 'private_coturn' => ['urls'=>['turn:turn.example.org:3478?transport=udp','turns:turn.example.org:5349?transport=tcp'],'shared_secret'=>''],
     // Optional Cloudflare TURN: see README; create cloudflare-turn.json privately
     // beside this file (0600) only after accepting the provider's terms and costs.
 ];

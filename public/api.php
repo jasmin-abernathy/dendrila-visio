@@ -76,7 +76,7 @@ function coturnIceServers(array $config,array $base,?string $user=null): array {
             if(!is_string($url)||!preg_match('~^turns?:(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]{1,5})?(?:\?transport=(?:udp|tcp))?$~iD',$url))
                 throw new RuntimeException('Invalid Coturn URL');
         }
-        $username=$user??(time()+18000).':'.bin2hex(random_bytes(16));
+        $username=$user??((time()+18000).':'.bin2hex(random_bytes(16)));
         return ['iceServers'=>array_merge($base,[['urls'=>$urls,'username'=>$username,'credential'=>base64_encode(hash_hmac('sha1',$username,$secret,true))]]),'turnStatus'=>'ready'];
     } catch (Throwable $e) {
         error_log('Dendrila Visio: Coturn configuration unavailable');
@@ -87,6 +87,11 @@ function coturnIceServers(array $config,array $base,?string $user=null): array {
 // Never expose or log the permanent key. Request credentials only after valid entry
 // and after releasing the SQLite write transaction.
 function confidentialIce(array $config,?string $user=null): array {
+    // A dedicated relay does not change the provider used by ordinary rooms.
+    if(array_key_exists('private_coturn',$config)){
+        $config['turn_provider']='coturn';
+        $config['coturn']=$config['private_coturn'];
+    }
     if (($config['confidential_enabled']??false)!==true || ($config['turn_provider']??'auto')!=='coturn' || !str_starts_with((string)($config['origin']??''),'https://'))
         reject(503,'Mode expérimental indisponible : relais privé HTTPS requis.');
     $ice=coturnIceServers($config,[],$user);
@@ -225,16 +230,16 @@ function revokeAll(PDO $db,int $now): void {
     $db->exec('DELETE FROM scheduled_rooms; DELETE FROM scheduled_manual; DELETE FROM scheduled_access; DELETE FROM organizer_recovery;');
 }
 
-if(PHP_SAPI==='cli' && defined('VISIO_FUNCTIONS_ONLY'))return;
-$maintenance=PHP_SAPI==='cli' && ($argv[1]??'')==='--purge';
+$enrolling=PHP_SAPI==='cli' && defined('VISIO_ENROLL_CONFIG');
+$maintenance=$enrolling||(PHP_SAPI==='cli'&&($argv[1]??'')==='--purge');
 $db=null; $tx=false;
 try {
     if(!$maintenance){
-    if (($_SERVER['REQUEST_METHOD']??'')!=='POST') reject(405,'Utilisez POST.');
-    if (strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json') reject(415,'JSON requis.');
-    if (isset($_SERVER['HTTP_SEC_FETCH_SITE']) && !in_array($_SERVER['HTTP_SEC_FETCH_SITE'],['same-origin','none'],true)) reject(403,'Origine refusée.');
+        if (($_SERVER['REQUEST_METHOD']??'')!=='POST') reject(405,'Utilisez POST.');
+        if (strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json') reject(415,'JSON requis.');
+        if (isset($_SERVER['HTTP_SEC_FETCH_SITE']) && !in_array($_SERVER['HTTP_SEC_FETCH_SITE'],['same-origin','none'],true)) reject(403,'Origine refusée.');
     }
-    $path=getenv('DENDRILA_VISIO_CONFIG') ?: getenv('REDIRECT_DENDRILA_VISIO_CONFIG') ?: dirname(__DIR__).'/private/config.php';
+    $path=$enrolling?VISIO_ENROLL_CONFIG:(getenv('DENDRILA_VISIO_CONFIG') ?: getenv('REDIRECT_DENDRILA_VISIO_CONFIG') ?: dirname(__DIR__).'/private/config.php');
     if (!is_file($path)) reject(503,'Service en cours de configuration.');
     $config=require $path;
     if (!is_array($config) || empty($config['password_hash']) || empty($config['rate_secret']) || empty($config['database'])) reject(503,'Configuration incomplète.');
@@ -254,12 +259,12 @@ try {
     $origin=$_SERVER['HTTP_ORIGIN']??'';
     if ($origin!=='' && $origin!==($config['origin']??'')) reject(403,'Origine refusée.');
     if(!$maintenance){
-    $raw=file_get_contents('php://input',false,null,0,131073);
-    if ($raw===false || strlen($raw)>131072) reject(413,'Requête trop volumineuse.');
-    try { $a=json_decode($raw,true,32,JSON_THROW_ON_ERROR); } catch (JsonException) { reject(400,'JSON invalide.'); }
-    if (!is_array($a)) reject(400,'Requête invalide.');
-    $action=field($a,'action',24);
-    }elseif(!is_file($config['database'])){fwrite(STDOUT,"Aucune base à nettoyer.\n");exit;}
+        $raw=file_get_contents('php://input',false,null,0,131073);
+        if ($raw===false || strlen($raw)>131072) reject(413,'Requête trop volumineuse.');
+        try { $a=json_decode($raw,true,32,JSON_THROW_ON_ERROR); } catch (JsonException) { reject(400,'JSON invalide.'); }
+        if (!is_array($a)) reject(400,'Requête invalide.');
+        $action=field($a,'action',24);
+    }elseif(!$enrolling&&!is_file($config['database'])){fwrite(STDOUT,"Aucune base à nettoyer.\n");exit;}
     umask(0077);
     $db=new PDO('sqlite:'.$config['database'],null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
     $db->exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;');
@@ -307,13 +312,19 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
     stmt($db,'DELETE FROM ended_sessions WHERE expires<=?',[$now]);
     // Expiration must survive an invalid/expired poll or join that rolls back the action.
     $db->exec('COMMIT'); $tx=false;
+    if($enrolling)return;
+    if($maintenance){fwrite(STDOUT,"Purge terminée.\n");exit;}
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
-    if($maintenance){$db->exec('COMMIT');$tx=false;fwrite(STDOUT,"Purge terminée.\n");exit;}
     $factorFile=dirname($configReal).'/organizer-mfa.json';
     $mfa=($config['mfa_required']??false)===true||($config['confidential_enabled']??false)===true
         ||is_file($factorFile)||is_link($factorFile)||(bool)row($db,'SELECT id FROM mfa_used LIMIT 1');
     if($action==='capabilities'){
-        $result=['mfa'=>$mfa,'privateEnabled'=>($config['confidential_enabled']??false)===true];
+        $available=false;
+        if(($config['confidential_enabled']??false)===true){
+            try{mfaSettings($factorFile);confidentialIce($config);$available=true;}
+            catch(Throwable $e){$available=false;}
+        }
+        $result=['mfa'=>$mfa,'privateEnabled'=>$available];
     } elseif ($action==='requestRecovery') {
         $email=strtolower(trim(field($a,'email',254)));
         $result=['ok'=>true];

@@ -158,7 +158,7 @@ function privateFailure(p,message){
   for(const player of [p.tile.video,p.tile.sound]){player.pause();player.srcObject=null;}
   stopPeerAnalysis(p);p.tile.state.textContent='Connexion privée bloquée';
   $('privateVerify').hidden=true;$('privateCode').value='';$('privateCompare').value='';
-  $('privateStatus').textContent=message+' Terminez la réunion et créez un nouveau lien.';
+  $('privateStatus').textContent=message+' Interrompez la réunion et vérifiez l’identité de votre interlocuteur avant tout nouvel essai.';
   privateControls();
 }
 async function preparePrivateVerification(p){
@@ -390,7 +390,7 @@ function saveGrant(data,invite){
   if(data.grant)planGrant={invite,token:data.grant,until:Date.now()+890000};
 }
 function forgetPlan(){
-  planGrant=null;notifyContext=null;$('guestLink').value='';$('hostLink').value='';
+  planGrant=null;notifyContext=null;$('notifyStatus').textContent='';$('inviteMessage').value='';$('inviteSubject').value='';$('guestLink').value='';$('hostLink').value='';
   $('recipientList').replaceChildren();$('individualInvites').hidden=true;$('scheduleResult').hidden=true;
   $('planActions').hidden=true;$('emailInvite').removeAttribute('href');
   for(const id of ['calendarInvite','guestCalendar']){
@@ -405,7 +405,15 @@ function configureSchedule(){
   const secure=$('confidential').checked;
   $('privateEntryHelp').hidden=!secure;
   $('allowRecording').disabled=secure;if(secure)$('allowRecording').checked=false;
-  $('participantEmails').disabled=secure;if(secure){$('participantEmails').value='';$('scheduleTitle').value='Réunion privée';}
+  $('ordinaryInvitees').hidden=secure;
+  $('participantEmails').disabled=secure;
+  if(secure&&!$('scheduleTitle').readOnly){
+    $('scheduleTitle').dataset.ordinary=$('scheduleTitle').value;
+    $('scheduleTitle').value='Réunion privée';
+  }else if(!secure&&$('scheduleTitle').readOnly){
+    $('scheduleTitle').value=$('scheduleTitle').dataset.ordinary||'';
+    delete $('scheduleTitle').dataset.ordinary;
+  }
   $('scheduleTitle').readOnly=secure;
   $('scheduleFields').hidden=!planning;
   for(const id of ['scheduleTitle','scheduleDate'])$(id).required=planning;
@@ -562,7 +570,7 @@ function configureLobby(){
   $('resetPanel').hidden=!reset;$('entry').hidden=reset;$('recoveryDetails').hidden=guest||reset;
   $('deviceTest').hidden=reset;
   if(reset){$('deviceTest').open=false;$('scheduleResult').hidden=true;$('newPassword').focus();}
-  if(guest)$('scheduleResult').hidden=true;notifyContext=null;$('individualInvites').hidden=true;
+
   $('hostFields').hidden=guest;$('password').required=!guest;$('joinManual').hidden=guest||reset;
   $('welcome').textContent=guest?'Vous êtes invité à une réunion.':'Votre réunion, simplement.';
   configureSchedule();
@@ -588,7 +596,7 @@ $('entry').addEventListener('submit',async e=>{
     if(!invitePattern.test(key)&&$('schedule').checked){
       const starts=Math.floor(new Date($('scheduleDate').value).getTime()/1000);
       if(!Number.isFinite(starts)||starts<=Date.now()/1000)throw new Error('Choisissez une date future.');
-      const planned=await api('schedule',{name,otp:readOtp(),password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked,confidential:$('confidential').checked},null);
+      const planned=await api('schedule',{name,otp:readOtp(),password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,participants:expectedPrivate?[]:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked,confidential:$('confidential').checked},null);
       if(Boolean(planned.confidential)!==expectedPrivate)throw Error('Le serveur ne prend pas en charge ce mode.');
       showSchedule(planned);$('password').value='';return;
     }
@@ -597,7 +605,7 @@ $('entry').addEventListener('submit',async e=>{
       const old=current;current=null;await api('leave',{},old.token).catch(()=>{});throw Error('Connexion privée indisponible.');
     }
     clearTimeout(lobbyTimer);lobbyEpoch++;stopDeviceTest();$('deviceTest').open=false;
-    forgetPlan();$('renewPrivate').hidden=!current.host||!current.confidential;updateRecording(current);
+    forgetPlan();$('joinLink').value='';$('guestCode').value='';$('renewPrivate').hidden=!current.host||!current.confidential;updateRecording(current);
     current.name=name;resetHands();refreshPinOptions();store(current.confidential?null:{invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite)+(invitePattern.test(manualAccess())?'&access='+manualAccess():''));
     $('privatePanel').hidden=!current.confidential;$('privateVerify').hidden=true;$('admitPrivate').hidden=true;
     $('privateStatus').textContent='En attente du participant.';$('privateCode').value='';$('privateCompare').value='';
@@ -1091,6 +1099,10 @@ function watchPeerNetwork(p){
   const failed=p.pc.connectionState==='failed'||p.pc.iceConnectionState==='failed';
   const transient=p.pc.connectionState==='disconnected'||p.pc.iceConnectionState==='disconnected';
   p.disconnectedSince??=now;
+  if(current?.confidential){
+    if(failed||transient||now-p.disconnectedSince>=20000)privateFailure(p,'Connexion au relais privé impossible ou interrompue.');
+    return;
+  }
   const grace=transient?DISCONNECT_GRACE:12000;
   if(!failed&&!p.interrupted&&now-p.disconnectedSince<grace)return;
   p.interrupted=true;
@@ -1109,6 +1121,7 @@ $('retryNetwork').onclick=()=>{
 function createPeer(info){
   const pc=new RTCPeerConnection({iceServers:current.iceServers||[],...(current.confidential?{iceTransportPolicy:'relay',bundlePolicy:'max-bundle'}:{})});
   const p={id:info.id,info,pc,tile:createTile(info),stream:new MediaStream(),sendStream:new MediaStream(),associated:new WeakSet(),pending:[],localCandidates:null,signalGeneration:0,networkAttempts:0,nextNetworkAttempt:0,disconnectedSince:Date.now(),queue:Promise.resolve(),out:Promise.resolve(),closed:false};
+  if(current.confidential)$('privateStatus').textContent='Admission acceptée. Vérification du relais et des certificats en cours…';
   peers.set(info.id,p);privateControls();updateVideoPreference(p);updateTileLayout();
   if($('soundDevice').value&&typeof p.tile.sound.setSinkId==='function'){
     void p.tile.sound.setSinkId($('soundDevice').value).catch(()=>mediaError('Sortie audio sélectionnée indisponible.'));
@@ -1160,7 +1173,7 @@ function createPeer(info){
       }
       await attachTracks(p);bindChannel(p,pc.createDataChannel('chat'));bindMediaControl(p,pc.createDataChannel('media-state'));
       await sendDescription(p,'offer');
-    }).catch(e=>{p.tile.state.textContent='Impossible de préparer la connexion.';});
+    }).catch(e=>{if(current?.confidential)privateFailure(p,'Connexion privée impossible.');else p.tile.state.textContent='Impossible de préparer la connexion.';});
   }
   return p;
 }
@@ -1244,7 +1257,7 @@ async function poll(){
     }
     if(oldCount!==peers.size){
       tuneGroup();privateControls();
-      if(session.confidential&&!peers.size){$('privateVerify').hidden=true;$('privateCode').value='';$('privateCompare').value='';$('privateStatus').textContent='Aucun participant connecté. Après un départ, créez une nouvelle réunion.';}
+      if(session.confidential&&!peers.size){$('messages').replaceChildren();$('message').value='';$('privateVerify').hidden=true;$('privateCode').value='';$('privateCompare').value='';$('privateStatus').textContent='La personne a quitté le salon. Renouvelez le lien pour une nouvelle admission.';}
     }
     const capacity=Number.isInteger(data.maxParticipants)&&data.maxParticipants>=2&&data.maxParticipants<=8?data.maxParticipants:4;
     failures=0;status(data.peers.length+' / '+capacity+' participants · '+(peers.size?'Salon ouvert':'En attente d’un invité')+(current.locked?' · Entrées verrouillées':'')+(current.turnStatus==='unavailable'?' · Relais indisponible':''));
@@ -1365,12 +1378,13 @@ function startSessionWatchdog(){
   clearInterval(sessionWatchdog);lastServerContact=Date.now();
   // WebRTC media is peer-to-peer. Do not retain it indefinitely if signaling is lost.
   sessionWatchdog=setInterval(()=>{
-    if(current&&!stopped&&Date.now()-lastServerContact>=SESSION_TIMEOUT_MS){
-      error('Connexion au serveur perdue depuis deux minutes. La réunion est interrompue.');reset(true);
+    if(current&&!stopped&&Date.now()-lastServerContact>=(current.confidential?20000:SESSION_TIMEOUT_MS)){
+      error('Connexion au serveur perdue. La réunion est interrompue.');reset(true);
     }
   },1000);
 }
 function reset(clearHash){
+  $('message').value='';$('guestCode').value='';$('joinLink').value='';$('privateStatus').textContent='';
   stopRecording(false);$('recordNotice').hidden=true;$('privatePanel').hidden=true;$('privateVerify').hidden=true;$('privateCode').value='';$('privateCompare').value='';for(const id of ['mic','cam','screen','message'])$(id).disabled=false;
   stopped=true;lockEpoch++;lockPending=false;$('lock').disabled=false;$('inviteStatus').textContent='';
   viewMode='auto';videoMode='all';$('videoMode').value='all';refreshPinOptions();$('viewSettings').open=false;

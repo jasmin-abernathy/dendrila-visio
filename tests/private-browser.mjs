@@ -25,7 +25,7 @@ const hash=execFileSync('php',['-r','echo password_hash($argv[1],PASSWORD_DEFAUL
 const cfg={origin,password_hash:hash,rate_secret:'local-test',database:join(dir,'db.sqlite'),ice_servers:[],turn_provider:'coturn',coturn:{urls:[relay],shared_secret:secret},confidential_enabled:true};
 const php=execFileSync('php',['-r','echo var_export(json_decode($argv[1],true),true);',JSON.stringify(cfg)],{encoding:'utf8'});
 const config=join(dir,'config.php');writeFileSync(config,'<?php return '+php+';');
-const key=randomBytes(20),codes=[randomBytes(12).toString('hex'),randomBytes(12).toString('hex')];
+const key=randomBytes(20),codes=Array.from({length:5},()=>randomBytes(12).toString('hex'));
 writeFileSync(join(dir,'organizer-mfa.json'),JSON.stringify({key:key.toString('base64'),recovery:codes.map(c=>createHmac('sha256',key).update('backup:'+c).digest('hex'))}),{mode:0o600});
 const server=spawn('php',['-S','127.0.0.1:'+port,'-t',resolve('public'),resolve('tests/router.php')],{env:{...process.env,DENDRILA_VISIO_CONFIG:config},stdio:'ignore'});
 let browser;
@@ -54,6 +54,8 @@ try{
   await host.locator('#admitPrivate').click();
   await Promise.all([show(host,'#privateVerify'),show(guest,'#privateVerify')]);
   const a=await host.locator('#privateCode').inputValue(),b=await guest.locator('#privateCode').inputValue();
+  await guest.setViewportSize({width:360,height:800});
+  assert(await guest.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));
   assert.match(a.replaceAll(' ',''),/^[a-f0-9]{64}$/);assert.equal(a,b);
   for(const p of [host,guest]){
     assert(await p.locator('#mic').isDisabled());assert(await p.locator('#cam').isDisabled());assert(await p.locator('#send').isDisabled());
@@ -88,6 +90,26 @@ try{
   await show(host,'#privateVerify');await host.locator('#privateCompare').fill('0'.repeat(64));await host.locator('#verifyPrivate').click();
   assert(await host.locator('#mic').isDisabled());assert(await host.locator('#send').isDisabled());
   assert.match(await host.locator('#privateStatus').textContent(),/ne correspondent pas/);
+  // A new meeting has to remain closed if the dedicated relay is unreachable.
+  await Promise.all(fresh.map(c=>c.close()));
+  const third=await Promise.all([1,2].map(()=>browser.newContext({ignoreHTTPSErrors:true,permissions:['camera','microphone']})));
+  [host,guest]=await Promise.all(third.map(c=>c.newPage()));
+  for(const p of [host,guest])p.on('pageerror',e=>errors.push(String(e)));
+  const badCfg={...cfg,private_coturn:{urls:['turn:127.0.0.1:34781?transport=udp'],shared_secret:secret}};
+  const badPhp=execFileSync('php',['-r','echo var_export(json_decode($argv[1],true),true);',JSON.stringify(badCfg)],{encoding:'utf8'});
+  writeFileSync(config,'<?php return '+badPhp+';');
+  await host.goto(origin);await host.locator('#name').fill('Host');await host.locator('#password').fill(pwd);
+  await host.locator('#otp').fill(codes.shift());await host.locator('#confidential').check();
+  await host.locator('#enter').click();await show(host,'#privatePanel');
+  await guest.goto(host.url());await guest.locator('#name').fill('Guest');await guest.locator('#enter').click();
+  await show(host,'#admitPrivate');await host.locator('#admitPrivate').click();
+  for(const p of [host,guest]){
+    await p.waitForFunction(()=>[...peers.values()].some(p=>p.closed),null,{timeout:35000});
+    assert(await p.locator('#mic').isDisabled());assert(await p.locator('#cam').isDisabled());
+    assert(await p.locator('#send').isDisabled());assert(await p.locator('#privateVerify').isHidden());
+    assert(await p.evaluate(()=>[...peers.values()].every(p=>p.pc.getConfiguration().iceTransportPolicy==='relay'&&!p.verified)));
+  }
+  console.log('Private unavailable relay: no direct fallback or media on either side OK');
   assert.deepEqual(errors,[]);
   console.log('Private browser: real relay-only path, waiting room, verification, no media before verification, video/chat and mismatch rejection OK');
 }finally{
