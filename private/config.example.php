@@ -20,6 +20,8 @@ return [
     // 'auto' preserves compatibility with the optional Cloudflare key file.
     // 'none' uses ice_servers only, 'coturn' uses temporary HMAC credentials.
     'turn_provider' => 'auto',
+    // Only after private Coturn and independent testing; disabled by default.
+    'confidential_enabled' => false,
     // 'coturn' => ['urls'=>['turn:turn.example.org:3478?transport=udp','turns:turn.example.org:5349?transport=tcp'],'shared_secret'=>''],
     // Optional Cloudflare TURN: see README; create cloudflare-turn.json privately
     // beside this file (0600) only after accepting the provider's terms and costs.
