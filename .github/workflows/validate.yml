@@ -31,10 +31,23 @@ jobs:
           php-version: '8.3'
           extensions: pdo_sqlite, curl
           coverage: none
-      - run: php -l public/api.php && php -l tests/router.php && php -l private/config.example.php && node --check public/app.js && php -l tools/install.php && python3 tests/install.py && python3 tests/smoke.py
+      - run: php -l public/api.php && php -l tests/router.php && php -l private/config.example.php && node --check public/app.js && php -l tools/install.php && python3 tests/install.py && python3 tests/smoke.py && python3 tests/private-api.py && node tests/private-verification.mjs
       - run: npm install --no-save --ignore-scripts playwright@1.57.0
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser.mjs
+      - name: Private mode isolated Coturn integration
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y coturn
+          sudo systemctl stop coturn || true
+          IP=$(hostname -I | awk '{print $1}')
+          SECRET=$(openssl rand -hex 32)
+          turnserver -n --listening-ip=127.0.0.1 --relay-ip="$IP" --listening-port=34780 --min-port=49160 --max-port=49200 --realm=visio.test.invalid --use-auth-secret --static-auth-secret="$SECRET" --no-tls --no-dtls --no-cli --no-multicast-peers --log-file=stdout > /tmp/visio-turn-test.log 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          sleep 2
+          kill -0 "$PID"
+          VISIO_TEST_COTURN_URL=turn:127.0.0.1:34780 VISIO_TEST_COTURN_SECRET="$SECRET" node tests/private-browser.mjs
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
