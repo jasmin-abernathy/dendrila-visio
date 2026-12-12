@@ -162,8 +162,8 @@ function privateFailure(p,message){
   privateControls();
 }
 async function preparePrivateVerification(p){
-  if(!current?.confidential||p.closed||p.verified||p.verificationCode||!p.localFingerprint||!p.remoteFingerprint||p.pc.connectionState!=='connected')return;
-  const session=current;
+  if(!current?.confidential||p.closed||p.verified||p.verificationCode||p.preparingVerification||!p.localFingerprint||!p.remoteFingerprint||p.pc.connectionState!=='connected')return;
+  const session=current;p.preparingVerification=true;
   try{
     // The browser must confirm the selected path is relay-only at both ends.
     const stats=await p.pc.getStats();
@@ -184,7 +184,15 @@ async function preparePrivateVerification(p){
     if(current!==session||p.closed||p.verified||p.pc.connectionState!=='connected'||peers.get(p.id)!==p)return;
     p.verificationCode=code;$('privateCode').value=code;$('privateVerify').hidden=false;
     $('privateStatus').textContent='Échanges bloqués jusqu’à vérification de l’empreinte.';
-  }catch{privateFailure(p,'Vérification impossible.');}
+  }catch{
+    // Some browsers publish the selected-pair/certificate stats a little after
+    // connectionState becomes connected. Wait briefly, with media still blocked.
+    if(current!==session||p.closed)return;
+    p.verificationAttempts=(p.verificationAttempts||0)+1;
+    if(p.verificationAttempts<12&&p.pc.connectionState==='connected'){
+      setTimeout(()=>void preparePrivateVerification(p),250);
+    }else privateFailure(p,'Vérification du relais ou des certificats impossible.');
+  }finally{p.preparingVerification=false;}
 }
 $('verifyPrivate').onclick=async()=>{
   const p=[...peers.values()][0];
