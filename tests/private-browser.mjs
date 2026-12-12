@@ -1,0 +1,69 @@
+// Real two-browser integration over an isolated TURN service. Run only with test credentials.
+import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
+import {mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {spawn,execFileSync} from 'node:child_process';
+import net from 'node:net';
+import http from 'node:http';
+import https from 'node:https';
+const relay=process.env.VISIO_TEST_COTURN_URL,secret=process.env.VISIO_TEST_COTURN_SECRET;
+assert(relay&&secret,'Test-only Coturn configuration required');
+const dir=mkdtempSync(join(tmpdir(),'dendrila-private-'));
+const socket=net.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));
+const port=socket.address().port;await new Promise(r=>socket.close(r));
+execFileSync('openssl',['req','-x509','-nodes','-newkey','rsa:2048','-keyout',join(dir,'key.pem'),'-out',join(dir,'cert.pem'),'-days','1','-subj','/CN=localhost'],{stdio:'ignore'});
+const proxy=https.createServer({key:readFileSync(join(dir,'key.pem')),cert:readFileSync(join(dir,'cert.pem'))},(req,res)=>{
+  const fwd=http.request({hostname:'127.0.0.1',port,path:req.url,method:req.method,headers:req.headers},r=>{res.writeHead(r.statusCode,r.headers);r.pipe(res);});
+  fwd.on('error',()=>{res.writeHead(503);res.end();});req.pipe(fwd);
+});
+await new Promise(r=>proxy.listen(0,'127.0.0.1',r));
+const origin='https://127.0.0.1:'+proxy.address().port,pwd='private-mode-browser-test';
+const hash=execFileSync('php',['-r','echo password_hash($argv[1],PASSWORD_DEFAULT);',pwd],{encoding:'utf8'});
+const cfg={origin,password_hash:hash,rate_secret:'local-test',database:join(dir,'db.sqlite'),ice_servers:[],turn_provider:'coturn',coturn:{urls:[relay],shared_secret:secret},confidential_enabled:true};
+const php=execFileSync('php',['-r','echo var_export(json_decode($argv[1],true),true);',JSON.stringify(cfg)],{encoding:'utf8'});
+const config=join(dir,'config.php');writeFileSync(config,'<?php return '+php+';');
+const server=spawn('php',['-S','127.0.0.1:'+port,'-t',resolve('public'),resolve('tests/router.php')],{env:{...process.env,DENDRILA_VISIO_CONFIG:config},stdio:'ignore'});
+let browser;
+try{
+  for(let attempt=0;attempt<50;attempt++){try{if((await fetch('http://127.0.0.1:'+port)).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
+  browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required','--no-proxy-server']});
+  const contexts=await Promise.all([1,2].map(()=>browser.newContext({ignoreHTTPSErrors:true,permissions:['camera','microphone']})));
+  const [host,guest]=await Promise.all(contexts.map(c=>c.newPage()));
+  const errors=[];for(const p of [host,guest])p.on('pageerror',e=>errors.push(String(e)));
+  const show=(p,id)=>p.locator(id).waitFor({state:'visible',timeout:30000});
+  await host.goto(origin);await host.locator('#name').fill('Host');await host.locator('#password').fill(pwd);
+  await host.locator('#confidential').check();assert(await host.locator('#allowRecording').isDisabled());
+  await host.locator('#enter').click();await show(host,'#privatePanel');
+  assert.match(host.url(),/private=1/);assert(await host.locator('#mic').isDisabled());
+  await guest.goto(host.url());await guest.locator('#name').fill('Guest');await guest.locator('#enter').click();
+  await show(guest,'#privatePanel');await show(host,'#admitPrivate');
+  assert.equal(await guest.locator('.peerTile').count(),0);assert(await guest.locator('#mic').isDisabled());
+  await host.locator('#admitPrivate').click();
+  await Promise.all([show(host,'#privateVerify'),show(guest,'#privateVerify')]);
+  const a=await host.locator('#privateCode').inputValue(),b=await guest.locator('#privateCode').inputValue();
+  assert.match(a,/^[a-f0-9]{64}$/);assert.equal(a,b);
+  for(const p of [host,guest]){
+    assert(await p.locator('#mic').isDisabled());assert(await p.locator('#cam').isDisabled());assert(await p.locator('#send').isDisabled());
+    assert(await p.locator('#record').isHidden());
+    assert.equal(await p.evaluate(()=>[...peers.values()].flatMap(p=>p.pc.getSenders()).filter(s=>s.track).length),0);
+  }
+  await host.locator('#privateCompare').fill(b);await host.locator('#verifyPrivate').click();
+  await guest.locator('#privateCompare').fill(a);await guest.locator('#verifyPrivate').click();
+  await host.locator('#cam').click();await host.locator('#mic').click();
+  await guest.waitForFunction(()=>document.querySelector('.peerTile video')?.videoWidth>0,{},{timeout:25000});
+  await host.locator('#message').fill('test only');await host.locator('#send').click();
+  await guest.getByText('Host : test only').waitFor();
+  // Test a second room where a mismatched fingerprint blocks the connection.
+  host.once('dialog',d=>d.accept());await host.locator('#leave').click();await show(guest,'#lobby');
+  await host.locator('#name').fill('Host');await host.locator('#password').fill(pwd);await host.locator('#confidential').check();await host.locator('#enter').click();await show(host,'#privatePanel');
+  await guest.goto(host.url());await guest.locator('#name').fill('Guest');await guest.locator('#enter').click();await show(host,'#admitPrivate');await host.locator('#admitPrivate').click();
+  await show(host,'#privateVerify');await host.locator('#privateCompare').fill('0'.repeat(64));await host.locator('#verifyPrivate').click();
+  assert(await host.locator('#mic').isDisabled());assert(await host.locator('#send').isDisabled());
+  assert.match(await host.locator('#privateStatus').textContent(),/ne correspondent pas/);
+  assert.deepEqual(errors,[]);
+  console.log('Private browser: real relay-only path, waiting room, verification, no media before verification, video/chat and mismatch rejection OK');
+}finally{
+  await browser?.close();proxy.close();server.kill();rmSync(dir,{recursive:true,force:true});
+}
