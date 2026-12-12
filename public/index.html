@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
-<link rel="stylesheet" href="style.css?v=0.1.0-a19.1">
-<script src="app.js?v=0.1.0-a19.1" defer></script>
+<link rel="stylesheet" href="style.css?v=0.1.0-a20-private-preview">
+<script src="app.js?v=0.1.0-a20-private-preview" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -44,7 +44,7 @@
   <form id="entry">
     <div id="codeField" hidden><label for="guestCode">Code individuel reçu par e-mail</label><input id="guestCode" autocomplete="off" spellcheck="false" maxlength="32"></div>
     <label for="name">Prénom ou pseudonyme</label><input id="name" maxlength="60" autocomplete="nickname" required>
-    <div id="hostFields"><label for="identifier">Identifiant organisateur (si configuré)</label><input id="identifier" type="email" autocomplete="username"><label for="password">Code organisateur</label><input id="password" type="password" autocomplete="current-password"><label><input id="allowRecording" type="checkbox"> Autoriser les participants à enregistrer localement</label>
+    <div id="hostFields"><label for="identifier">Identifiant organisateur (si configuré)</label><input id="identifier" type="email" autocomplete="username"><label for="password">Code organisateur</label><input id="password" type="password" autocomplete="current-password"><label><input id="confidential" type="checkbox"> Mode privé renforcé (expérimental, deux personnes)</label><p id="privateEntryHelp" class="muted" hidden>Relais privé obligatoire. Lien à usage unique, admission manuelle et comparaison des empreintes par un canal indépendant. Sans enregistrement intégré. Ne pas utiliser pour des communications à haut risque avant audit indépendant.</p><label><input id="allowRecording" type="checkbox"> Autoriser les participants à enregistrer localement</label>
     <label><input id="schedule" type="checkbox"> Programmer une réunion</label>
     <div id="scheduleFields" hidden><label for="scheduleTitle">Titre de la réunion</label><input id="scheduleTitle" maxlength="160"><label for="scheduleDate">Date et heure (heure locale)</label><input type="datetime-local" id="scheduleDate"><label for="participantEmails">Invités (adresses e-mail, une par ligne)</label><textarea id="participantEmails" rows="4" placeholder="personne@exemple.fr"></textarea><p class="muted">Si vous indiquez des invités, l’accès nécessitera un code individuel. Vous pourrez choisir après la création à qui envoyer une invitation. Aucun e-mail ne sera envoyé automatiquement. Sans adresse, le lien commun reste utilisable seul.</p></div></div>
     <button id="enter" class="primary" type="submit">Créer une réunion</button>
@@ -60,6 +60,18 @@
 <section id="meeting" hidden>
   <div class="meetingHead"><div><p class="eyebrow">Salon privé</p><h1>Réunion en cours</h1><p id="connection" role="status">Connexion…</p><p id="speakerInfo" class="muted" hidden>Au premier plan : <strong id="speakerName"></strong><span id="speakerMode"></span></p></div><div><button id="play" class="primary" type="button" hidden>Activer la lecture</button><button id="share" type="button" hidden>Partager l’invitation</button><button id="copy" type="button">Copier l’invitation</button><button id="lock" type="button" aria-pressed="false" hidden>Verrouiller les entrées</button></div></div>
   <p id="inviteStatus" class="muted" role="status"></p>
+  <section id="privatePanel" class="chat" hidden>
+    <h2>Mode privé renforcé — expérimental</h2>
+    <p id="privateStatus" role="status">En attente du participant.</p>
+    <button id="admitPrivate" type="button" hidden>Admettre cette personne</button>
+    <div id="privateVerify" hidden>
+      <p>Comparez cette empreinte avec celle affichée chez votre interlocuteur, par un moyen indépendant et authentifié (en personne ou via un canal déjà sûr). Ne l’échangez jamais dans cette réunion. Les deux empreintes doivent être identiques.</p>
+      <label for="privateCode">Empreinte de cette connexion</label><input id="privateCode" readonly spellcheck="false" autocomplete="off">
+      <label for="privateCompare">Empreinte reçue de l’interlocuteur</label><input id="privateCompare" spellcheck="false" autocomplete="off" maxlength="80">
+      <button id="verifyPrivate" type="button">Comparer et autoriser mes échanges</button>
+    </div>
+    <p class="muted">Le relais connaît votre adresse IP. Un navigateur, un appareil ou un serveur web compromis reste un risque. Audit indépendant non réalisé.</p>
+  </section>
   <div id="networkHelp" class="networkHelp" hidden><p id="networkStatus" role="status"></p><button id="retryNetwork" type="button" hidden>Relancer la connexion</button></div>
   <details id="viewSettings" class="viewSettings">
     <summary>Affichage et connexion<span id="viewSummary"></span></summary>
@@ -97,5 +109,5 @@
 <p id="recordDownload" role="status" hidden><a id="recordFile" download>Télécharger mon enregistrement</a></p>
 <p id="error" role="alert" hidden></p>
 </main>
-<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.2 · build a19.1</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
+<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.2 · build a20-private-preview</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
 </body></html>
