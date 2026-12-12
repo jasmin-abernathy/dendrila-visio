@@ -20,6 +20,7 @@ function mediaError(message){$('mediaError').textContent=message||'';$('mediaErr
 function screenAvailable(){return typeof navigator.mediaDevices?.getDisplayMedia==='function';}
 function androidBrowser(){return navigator.userAgentData?.platform==='Android'||/Android/i.test(navigator.userAgent);}
 function screenControl(){
+  if(current?.confidential&&!privateReady()){$('screen').disabled=true;return;}
   $('screen').disabled=!screenAvailable();
   $('screenHint').hidden=screenAvailable();
   $('screenHint').textContent='Le partage d’écran n’est pas disponible dans ce navigateur. Utilisez un navigateur compatible sur ordinateur.';
@@ -125,7 +126,67 @@ $('resumeMeter').onclick=()=>{if(audio){prepareAudioContext();if(!analyser)start
 function error(message){$('error').textContent=message||'';$('error').hidden=!message;}
 function status(message){$('connection').textContent=message;}
 function invitation(){return new URLSearchParams(location.hash.slice(1)).get('join')||'';}
-function inviteUrl(key){const u=new URL(location.href);u.search='';u.hash='join='+key;return u.href;}
+function privateLink(){return new URLSearchParams(location.hash.slice(1)).get('private')==='1';}
+function inviteUrl(key,secure=current?.confidential===true){const u=new URL(location.href);u.search='';u.hash='join='+key+(secure?'&private=1':'');return u.href;}
+// Require a single SHA-256 DTLS certificate across the bundled session.
+function dtlsFingerprint(sdp){
+  const values=[...String(sdp||'').matchAll(/^a=fingerprint:([^\r\n]+)$/gm)].map(m=>m[1].trim());
+  if(!values.length||values.some(v=>!/^sha-256 (?:[0-9a-f]{2}:){31}[0-9a-f]{2}$/i.test(v)))throw Error('Empreinte DTLS invalide.');
+  const normalized=values.map(v=>v.slice(8).replace(/:/g,'').toLowerCase());
+  if(new Set(normalized).size!==1)throw Error('Empreintes DTLS multiples.');
+  return normalized[0];
+}
+async function fingerprintCode(local,remote,room){
+  if(local===remote)throw Error('Empreintes identiques non autorisées.');
+  const bytes=new TextEncoder().encode('Dendrila Visio DTLS verification v1\n'+room+'\n'+[local,remote].sort().join('\n'));
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+}
+function privateAllowed(p){return !current?.confidential||p.verified===true&&!p.closed;}
+function privateReady(){return !current?.confidential||peers.size===1&&[...peers.values()].every(p=>p.verified&&!p.closed);}
+function privateControls(){
+  if(!current?.confidential)return;
+  const ready=privateReady();
+  for(const id of ['mic','cam','screen','message','hand'])$(id).disabled=!ready;
+  if(ready){screenControl();renderHands();}else{
+    for(const track of [audio,camera,screen])track?.stop();audio=camera=screen=null;syncLocal();
+  }
+  refreshChat();
+}
+function privateFailure(p,message){
+  if(p.closed)return;
+  p.verified=false;p.closed=true;p.pc.close();
+  for(const player of [p.tile.video,p.tile.sound]){player.pause();player.srcObject=null;}
+  stopPeerAnalysis(p);p.tile.state.textContent='Connexion privée bloquée';
+  $('privateVerify').hidden=true;$('privateCode').value='';$('privateCompare').value='';
+  $('privateStatus').textContent=message+' Terminez la réunion et créez un nouveau lien.';
+  privateControls();
+}
+async function preparePrivateVerification(p){
+  if(!current?.confidential||p.closed||p.verified||p.verificationCode||!p.localFingerprint||!p.remoteFingerprint||p.pc.connectionState!=='connected')return;
+  const session=current;
+  try{
+    // The browser must confirm the selected path is relay-only at both ends.
+    const stats=await p.pc.getStats();
+    const pairs=[...stats.values()].filter(r=>r.type==='transport'&&r.selectedCandidatePairId).map(r=>stats.get(r.selectedCandidatePairId));
+    if(!pairs.length||pairs.some(pair=>!pair||stats.get(pair.localCandidateId)?.candidateType!=='relay'||stats.get(pair.remoteCandidateId)?.candidateType!=='relay'))throw Error('Relais non vérifiable.');
+    const code=await fingerprintCode(p.localFingerprint,p.remoteFingerprint,session.room);
+    if(current!==session||p.closed||p.verified||p.pc.connectionState!=='connected'||peers.get(p.id)!==p)return;
+    p.verificationCode=code;$('privateCode').value=code;$('privateVerify').hidden=false;
+    $('privateStatus').textContent='Échanges bloqués jusqu’à vérification de l’empreinte.';
+  }catch{privateFailure(p,'Vérification impossible.');}
+}
+$('verifyPrivate').onclick=async()=>{
+  const p=[...peers.values()][0];
+  if(!current?.confidential||!p||p.closed||p.pc.connectionState!=='connected'||!p.verificationCode)return;
+  if($('privateCompare').value.trim().toLowerCase()!==p.verificationCode){
+    privateFailure(p,'Les empreintes ne correspondent pas.');return;
+  }
+  p.verified=true;p.tile.state.textContent='Vérifié';$('privateVerify').hidden=true;$('privateCompare').value='';$('privateCode').value='';
+  $('privateStatus').textContent='Empreinte vérifiée localement. Échanges autorisés pour cette connexion.';
+  privateControls();
+  for(const t of p.stream.getTracks())bindRemoteTrack(p,t);
+  ensurePeerAnalysis(p);p.queue=p.queue.then(()=>attachTracks(p)).catch(()=>privateFailure(p,'Erreur média.'));
+};
 function store(value){try{if(value)sessionStorage.setItem('dendrila-session',JSON.stringify(value));else sessionStorage.removeItem('dendrila-session');}catch{}}
 function stored(){try{return JSON.parse(sessionStorage.getItem('dendrila-session')||'null');}catch{return null;}}
 async function api(action,fields={},token=current?.token,keepalive=false){
@@ -277,11 +338,16 @@ function manualAccess(){return new URLSearchParams(location.hash.slice(1)).get('
 function hostKey(){return new URLSearchParams(location.hash.slice(1)).get('host')||'';}
 function configureSchedule(){
   const planning=!invitePattern.test(invitation())&&$('schedule').checked;
+  const secure=$('confidential').checked;
+  $('privateEntryHelp').hidden=!secure;
+  $('allowRecording').disabled=secure;if(secure)$('allowRecording').checked=false;
+  $('participantEmails').disabled=secure;if(secure){$('participantEmails').value='';$('scheduleTitle').value='Réunion privée';}
+  $('scheduleTitle').readOnly=secure;
   $('scheduleFields').hidden=!planning;
   for(const id of ['scheduleTitle','scheduleDate'])$(id).required=planning;
   $('enter').textContent=planning?'Programmer la réunion':invitePattern.test(invitation())?(invitePattern.test(hostKey())?'Ouvrir la réunion programmée':'Rejoindre le salon'):'Créer une réunion';
 }
-$('schedule').onchange=configureSchedule;
+$('schedule').onchange=configureSchedule;$('confidential').onchange=configureSchedule;
 function setCalendar(anchor,title,starts,link,uid){
   const stamp=t=>new Date(t*1000).toISOString().replace(/[-:]|\.\d{3}/g,'');
   const esc=t=>String(t).replace(/\\/g,'\\\\').replace(/[,;]/g,'\\$&').replace(/\r?\n/g,'\\n');
@@ -297,14 +363,14 @@ function setCalendar(anchor,title,starts,link,uid){
   anchor.href=URL.createObjectURL(new Blob([lines.map(fold).join('\r\n')],{type:'text/calendar;charset=utf-8'}));
 }
 function showSchedule(data){
-  const guest=inviteUrl(data.invite),host=guest+'&host='+data.hostKey;
+  const guest=inviteUrl(data.invite,data.confidential===true),host=guest+'&host='+data.hostKey;
   const when=new Date(data.starts*1000).toLocaleString();
   $('scheduleInfo').textContent=data.title+' — '+when+'. Ouverture possible 15 minutes avant.';
   $('guestLink').value=guest;$('hostLink').value=host;
-  $('emailInvite').href='mailto:?subject='+encodeURIComponent(data.title)+'&body='+encodeURIComponent('Bonjour,\nRéunion prévue le '+when+'.\nLien de participation : '+guest+'\n');
-  setCalendar($('calendarInvite'),data.title,data.starts,host,data.invite);
+  if(!data.confidential)$('emailInvite').href='mailto:?subject='+encodeURIComponent(data.title)+'&body='+encodeURIComponent('Bonjour,\nRéunion prévue le '+when+'.\nLien de participation : '+guest+'\n');
+  if(!data.confidential)setCalendar($('calendarInvite'),data.title,data.starts,host,data.invite);
   showRecipients(data.invitations||[],data.invite,data.hostKey,data.title);
-  $('emailInvite').hidden=!!data.invitations?.length;
+  $('emailInvite').hidden=data.confidential===true||!!data.invitations?.length;$('calendarInvite').hidden=data.confidential===true;
   $('scheduleResult').hidden=false;
 }
 let notifyContext=null;
@@ -357,14 +423,16 @@ async function refreshLobby(epoch){
     const data=await api('lobby',{invite:key},null);
     if(current||epoch!==lobbyEpoch)return;
     const host=invitePattern.test(hostKey());
+    if(data.confidential===true&&!privateLink()){history.replaceState(null,'',location.href+'&private=1');}
+    $('welcome').textContent=data.confidential?'Invitation privée renforcée (expérimentale)':'Vous êtes invité à une réunion.';
     $('codeField').hidden=host||!data.requiresCode||invitePattern.test(manualAccess());
     $('lobbyStatus').hidden=false;
     const waiting=data.state==='waiting';
     const when=data.starts?new Date(data.starts*1000).toLocaleString():'';
     $('lobbyStatus').textContent=waiting?data.title+' — '+when+' · '+(host?'Ouverture possible 15 minutes avant.':'En attente de l’organisateur. Testez votre matériel en attendant.'):'Le salon est ouvert.';
     $('enter').disabled=waiting&&(!host||Date.now()/1000<data.starts-900);
-    $('guestCalendar').hidden=!waiting;
-    if(waiting)setCalendar($('guestCalendar'),data.title,data.starts,location.href,key);
+    $('guestCalendar').hidden=!waiting||data.confidential===true;
+    if(waiting&&!data.confidential)setCalendar($('guestCalendar'),data.title,data.starts,location.href,key);
     if(host&&waiting&&!notifyContext){
       const privateKey=hostKey();
       try{
@@ -408,7 +476,7 @@ function configureLobby(){
   if(guest){$('guestCode').value='';$('deviceTest').open=true;void refreshLobby(lobbyEpoch);}
 }
 configureLobby();
-$('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'')+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('access')||'')?'&access='+new URLSearchParams(u.hash.slice(1)).get('access'):'');configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
+$('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'')+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('access')||'')?'&access='+new URLSearchParams(u.hash.slice(1)).get('access'):'');if(new URLSearchParams(u.hash.slice(1)).get('private')==='1')location.hash+='&private=1';configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
 window.addEventListener('hashchange',()=>{if(!current)configureLobby();});
 $('entry').addEventListener('submit',async e=>{
   e.preventDefault();error('');$('meetingEnded').hidden=true;
@@ -416,19 +484,25 @@ $('entry').addEventListener('submit',async e=>{
   $('enter').disabled=true;
   // Start the local analysis context during a user gesture, including for listeners with mic off.
   prepareAudioContext();
-  const name=$('name').value.trim(),key=invitation(),prior=stored();
+  const name=$('name').value.trim(),key=invitation(),prior=stored(),expectedPrivate=invitePattern.test(invitation())?privateLink():$('confidential').checked;
   try{
     if(!invitePattern.test(key)&&$('schedule').checked){
       const starts=Math.floor(new Date($('scheduleDate').value).getTime()/1000);
       if(!Number.isFinite(starts)||starts<=Date.now()/1000)throw new Error('Choisissez une date future.');
-      const planned=await api('schedule',{name,password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked},null);
+      const planned=await api('schedule',{name,password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked,confidential:$('confidential').checked},null);
+      if(Boolean(planned.confidential)!==expectedPrivate)throw Error('Le serveur ne prend pas en charge ce mode.');
       showSchedule(planned);$('password').value='';return;
     }
-    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),access:manualAccess(),previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked},null);
+    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey(),confidential:privateLink()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),access:manualAccess(),previous:privateLink()?'':prior?.invite===key?prior.token:'',confidential:privateLink()},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked,confidential:$('confidential').checked},null);
+    if(Boolean(current.confidential)!==expectedPrivate||(current.confidential===true&&(!current.iceServers?.length||current.turnStatus!=='ready'||!crypto.subtle))){
+      const old=current;current=null;await api('leave',{},old.token).catch(()=>{});throw Error('Connexion privée indisponible.');
+    }
     clearTimeout(lobbyTimer);lobbyEpoch++;stopDeviceTest();$('deviceTest').open=false;
     $('scheduleResult').hidden=true;$('individualInvites').hidden=true;notifyContext=null;updateRecording(current);
-    current.name=name;resetHands();refreshPinOptions();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite)+(invitePattern.test(manualAccess())?'&access='+manualAccess():''));
-    $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('lock').hidden=!current.host;setRoomLocked(current.locked);$('share').hidden=typeof navigator.share!=='function';$('leave').textContent=current.host?'Terminer pour tout le monde':'Quitter';
+    current.name=name;resetHands();refreshPinOptions();store(current.confidential?null:{invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite)+(invitePattern.test(manualAccess())?'&access='+manualAccess():''));
+    $('privatePanel').hidden=!current.confidential;$('privateVerify').hidden=true;$('admitPrivate').hidden=true;
+    $('privateStatus').textContent='En attente du participant.';$('privateCode').value='';$('privateCompare').value='';
+    $('password').value='';mediaError('');screenControl();privateControls();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('lock').hidden=!current.host;setRoomLocked(current.locked);$('copy').hidden=current.confidential&&!current.host;$('share').hidden=(current.confidential&&!current.host)||typeof navigator.share!=='function';$('leave').textContent=current.host?'Terminer pour tout le monde':'Quitter';
     stopped=false;ack=0;failures=0;startSessionWatchdog();updateTileLayout();startSpeakerTracking();startVideoHealth();status('Recherche des participants…');poll();
   }catch(e){error(e.message);}finally{$('enter').disabled=false;}
 });
@@ -512,6 +586,7 @@ function stopPeerAnalysis(p){
   p.speakerSource=p.speakerAnalyser=p.speakerTrack=p.speakerSamples=null;
 }
 function ensurePeerAnalysis(p){
+  if(!privateAllowed(p))return;
   if(p.closed||!audioContext||audioContext.state==='closed')return;
   const track=p.stream.getAudioTracks().find(t=>t.readyState==='live');
   if(!track){stopPeerAnalysis(p);return;}
@@ -596,7 +671,7 @@ function renderHands(){
   handBadge($('localHand'),localRank,numbered);
   for(const [id,p] of peers)handBadge(p.tile.hand,rank(id),numbered);
   const button=$('hand');
-  button.disabled=!current||handPending;
+  button.disabled=!current||handPending||!privateReady();
   button.setAttribute('aria-pressed',String(localRank>0));
   button.textContent=localRank?'Baisser la main':'Lever la main';
   const entries=handQueue.map((id,i)=>({name:id===current?.peer?'Vous':peers.get(id)?.info.name,rank:i+1})).filter(item=>item.name);
@@ -621,7 +696,7 @@ function resetHands(){
   $('handError').textContent='';$('handError').hidden=true;
 }
 $('hand').onclick=async()=>{
-  if(!current||handPending)return;
+  if(!current||handPending||!privateReady())return;
   const session=current,raised=!handQueue.includes(session.peer);
   handPending=true;handEpoch++;renderHands();
   $('handError').textContent='';$('handError').hidden=true;
@@ -683,7 +758,7 @@ function tuneGroup(){
 }
 async function attachTracks(p){
   if(p.closed)return;
-  const tracks=[audio,outgoingVideo(p)].filter(t=>t&&t.readyState==='live');
+  const tracks=(privateAllowed(p)?[audio,outgoingVideo(p)]:[]).filter(t=>t&&t.readyState==='live');
   for(const track of p.sendStream.getTracks())if(!tracks.includes(track))p.sendStream.removeTrack(track);
   for(const track of tracks)if(!p.sendStream.getTracks().includes(track))p.sendStream.addTrack(track);
   const jobs=p.pc.getTransceivers().map(async t=>{
@@ -717,10 +792,10 @@ function addChat(name,message){
   while($('messages').children.length>200)$('messages').firstChild.remove();
   $('messages').scrollTop=$('messages').scrollHeight;
 }
-function refreshChat(){ $('send').disabled=![...peers.values()].some(p=>p.channel?.readyState==='open'); }
+function refreshChat(){ $('send').disabled=![...peers.values()].some(p=>!p.closed&&privateAllowed(p)&&p.channel?.readyState==='open'); }
 function bindChannel(p,channel){
   p.channel=channel;channel.onopen=refreshChat;channel.onclose=refreshChat;
-  channel.onmessage=e=>{if(typeof e.data==='string'&&e.data.length<=1000)addChat(p.info.name,e.data);};refreshChat();
+  channel.onmessage=e=>{if(!p.closed&&privateAllowed(p)&&typeof e.data==='string'&&e.data.length<=1000)addChat(p.info.name,e.data);};refreshChat();
 }
 // Peer-only media status and aggregate WebRTC counters. No server telemetry,
  // SDP, addresses, identifiers, credential values or remote device information.
@@ -737,7 +812,7 @@ function candidateKind(report){
   return 'inconnu';
 }
 function sendMediaState(p){
-  if(p.closed||p.control?.readyState!=='open'||p.control.bufferedAmount>4096)return;
+  if(p.closed||!privateAllowed(p)||p.control?.readyState!=='open'||p.control.bufferedAmount>4096)return;
   const count=p.health?.sent??null;
   const track=outgoingVideo(p),source=track?(track===screen?'screen':'camera'):null;
   try{p.control.send(JSON.stringify({video:!!track,source,receive:videoMode,sent:count,sendProblem:!!p.sendProblem}));}catch{}
@@ -746,7 +821,7 @@ function bindMediaControl(p,channel){
   p.control=channel;
   channel.onopen=()=>sendMediaState(p);
   channel.onmessage=e=>{
-    if(typeof e.data!=='string'||e.data.length>256)return;
+    if(p.closed||!privateAllowed(p)||typeof e.data!=='string'||e.data.length>256)return;
     try{
       const data=JSON.parse(e.data);
       if(typeof data.video!=='boolean'||typeof data.sendProblem!=='boolean')return;
@@ -761,7 +836,7 @@ function bindMediaControl(p,channel){
   };
 }
 function bindRemoteTrack(p,track,force=false){
-  if(p.closed)return;
+  if(p.closed||!privateAllowed(p))return;
   const player=track.kind==='video'?p.tile.video:p.tile.sound;
   if(force||!player.srcObject?.getTracks().includes(track)){
     // Reattach a populated stream to reset a stalled/frozen media element.
@@ -860,10 +935,16 @@ async function sendDescription(p,type,restart=false,offerUfrag=null){
     if(restart&&pc.signalingState==='have-local-offer')await pc.setLocalDescription({type:'rollback'});
     if(restart&&typeof pc.restartIce==='function')pc.restartIce();
     const description=type==='offer'?await pc.createOffer(restart?{iceRestart:true}:undefined):await pc.createAnswer();
+    if(current?.confidential){
+      const fp=dtlsFingerprint(description.sdp);
+      if(p.localFingerprint&&p.localFingerprint!==fp){privateFailure(p,'Empreinte locale modifiée.');return;}
+      p.localFingerprint=fp;
+    }
     await pc.setLocalDescription(description);
     const payload=pc.localDescription.toJSON();
     if(offerUfrag)payload.offerUfrag=offerUfrag;
     await transmit(p,type,payload);
+    void preparePrivateVerification(p);
   }finally{
     const candidates=p.localCandidates;
     p.localCandidates=null;
@@ -874,7 +955,7 @@ async function sendDescription(p,type,restart=false,offerUfrag=null){
   }
 }
 function attemptNetworkRecovery(p,requested=false){
-  if(p.closed||p.restarting||p.networkAttempts>=RESTART_LIMIT||Date.now()<p.nextNetworkAttempt)return;
+  if(current?.confidential||p.closed||p.restarting||p.networkAttempts>=RESTART_LIMIT||Date.now()<p.nextNetworkAttempt)return;
   p.networkAttempts++;
   p.nextNetworkAttempt=Date.now()+RESTART_WAIT;
   p.restarting=true;
@@ -896,7 +977,7 @@ function watchPeerNetwork(p){
     if(p.interrupted){
       p.interrupted=false;
       p.disconnectedSince=null;
-      p.tile.state.textContent='Connecté';
+      p.tile.state.textContent=current?.confidential&&!p.verified?'À vérifier':'Connecté';
       playPeer(p);
     }
     p.disconnectedSince=null;
@@ -923,9 +1004,9 @@ $('retryNetwork').onclick=()=>{
 };
 
 function createPeer(info){
-  const pc=new RTCPeerConnection({iceServers:current.iceServers||[]});
+  const pc=new RTCPeerConnection({iceServers:current.iceServers||[],...(current.confidential?{iceTransportPolicy:'relay',bundlePolicy:'max-bundle'}:{})});
   const p={id:info.id,info,pc,tile:createTile(info),stream:new MediaStream(),sendStream:new MediaStream(),associated:new WeakSet(),pending:[],localCandidates:null,signalGeneration:0,networkAttempts:0,nextNetworkAttempt:0,disconnectedSince:Date.now(),queue:Promise.resolve(),out:Promise.resolve(),closed:false};
-  peers.set(info.id,p);updateVideoPreference(p);updateTileLayout();
+  peers.set(info.id,p);privateControls();updateVideoPreference(p);updateTileLayout();
   if($('soundDevice').value&&typeof p.tile.sound.setSinkId==='function'){
     void p.tile.sound.setSinkId($('soundDevice').value).catch(()=>mediaError('Sortie audio sélectionnée indisponible.'));
   }
@@ -953,6 +1034,7 @@ function createPeer(info){
   };
   pc.onicecandidate=e=>{
     if(!e.candidate)return;
+    if(current?.confidential&&e.candidate.type!=='relay'){privateFailure(p,'Candidat réseau non relayé.');return;}
     const candidate=e.candidate.toJSON();
     if(p.localCandidates)p.localCandidates.push(candidate);
     else void transmit(p,'ice',candidate);
@@ -960,9 +1042,11 @@ function createPeer(info){
   pc.oniceconnectionstatechange=()=>{watchPeerNetwork(p);refreshNetworkHelp();};
   pc.onconnectionstatechange=()=>{
     if(pc.connectionState==='connected'){
-      p.tile.state.textContent='Connecté';
+      p.tile.state.textContent=current?.confidential&&!p.verified?'À vérifier':'Connecté';
+      void preparePrivateVerification(p);
       p.queue=p.queue.then(()=>tuneVideoSender(p)).catch(()=>{});
     }
+    if(current?.confidential&&['disconnected','failed','closed'].includes(pc.connectionState)){privateFailure(p,'Connexion privée interrompue.');return;}
     watchPeerNetwork(p);refreshNetworkHelp();
   };
   pc.ondatachannel=e=>{if(e.channel.label==='chat')bindChannel(p,e.channel);else if(e.channel.label==='media-state')bindMediaControl(p,e.channel);else e.channel.close();};
@@ -981,10 +1065,12 @@ function removePeer(id){const p=peers.get(id);if(!p)return;p.closed=true;stopPee
 async function handleSignal(p,s){
   if(p.closed)return;
   if(s.kind==='restart'){
+    if(current?.confidential)return;
     if(current.peer<p.id)attemptNetworkRecovery(p,true);
     return;
   }
   if(s.kind==='ice'){
+    if(current?.confidential&&!/\btyp relay(?:\s|$)/.test(s.payload.candidate)){privateFailure(p,'Candidat distant non relayé.');return;}
     if(!p.pc.remoteDescription){if(p.pending.length<160)p.pending.push(s.payload);return;}
     try{await p.pc.addIceCandidate(s.payload);}
     catch(e){if(e.name!=='OperationError')throw e;}
@@ -995,12 +1081,23 @@ async function handleSignal(p,s){
     if(current.peer>p.id||p.pc.signalingState!=='have-local-offer')return;
     if(s.payload.offerUfrag&&s.payload.offerUfrag!==iceUfrag(p.pc.localDescription?.sdp))return;
   }
+  if(current?.confidential){
+    try{
+      if([...s.payload.sdp.matchAll(/^a=candidate:([^\r\n]+)/gm)].some(m=>! /\btyp relay(?:\s|$)/.test(m[1])))throw Error();
+      const fp=dtlsFingerprint(s.payload.sdp);
+      if(p.remoteFingerprint&&p.remoteFingerprint!==fp)throw Error();
+      p.remoteFingerprint=fp;
+      // No renegotiation of the private session after verification.
+      if(p.verified)throw Error();
+    }catch{privateFailure(p,'Empreinte distante invalide ou modifiée.');return;}
+  }
   await p.pc.setRemoteDescription(s.payload);
   for(const c of p.pending.splice(0)){try{await p.pc.addIceCandidate(c);}catch{}}
   if(s.kind==='offer'){
     for(const t of p.pc.getTransceivers())t.direction='sendrecv';
     await attachTracks(p);await sendDescription(p,'answer',false,iceUfrag(s.payload.sdp));
   }
+  void preparePrivateVerification(p);
 }
 async function poll(){
   if(stopped||polling||!current)return;polling=true;const session=current,epoch=handEpoch,roomEpoch=lockEpoch;
@@ -1008,7 +1105,20 @@ async function poll(){
     const data=await api('poll',{ack},session.token);if(stopped||current!==session)return;
     lastServerContact=Date.now();
     if(!lockPending&&roomEpoch===lockEpoch)setRoomLocked(data.locked);
+    if(Boolean(session.confidential)!==Boolean(data.confidential)){reset(true);error('Mode de confidentialité incohérent.');return;}
     updateRecording(data);
+    if(session.confidential){
+      const waiting=data.waiting?.[0];
+      $('admitPrivate').hidden=!session.host||!waiting;
+      $('admitPrivate').onclick=async()=>{
+        if(current!==session||!waiting)return;
+        $('admitPrivate').disabled=true;
+        try{await api('admit',{peer:waiting.id},session.token);$('admitPrivate').hidden=true;}
+        catch(e){$('privateStatus').textContent=e.message;}finally{$('admitPrivate').disabled=false;}
+      };
+      if(waiting)$('privateStatus').textContent='Demande d’admission : '+waiting.name+' (identité déclarée, non vérifiée).';
+      else if(!data.admitted)$('privateStatus').textContent='En attente de l’admission par l’organisateur.';
+    }
     const oldCount=peers.size;
     const ids=new Set(data.peers.filter(p=>p.id!==current.peer).map(p=>p.id));
     for(const id of peers.keys())if(!ids.has(id))removePeer(id);
@@ -1018,11 +1128,14 @@ async function poll(){
     else renderHands();
     for(const s of data.signals){
       const p=peers.get(s.src);
-      if(p){p.queue=p.queue.then(()=>handleSignal(p,s)).catch(()=>{if(!p.closed)p.tile.state.textContent='La connexion média est interrompue.';});await p.queue;}
+      if(p){p.queue=p.queue.then(()=>handleSignal(p,s)).catch(()=>{if(session.confidential)privateFailure(p,'Signalisation privée invalide.');else if(!p.closed)p.tile.state.textContent='La connexion média est interrompue.';});await p.queue;}
       if(current!==session||stopped)return;
       ack=Math.max(ack,s.id);
     }
-    if(oldCount!==peers.size)tuneGroup();
+    if(oldCount!==peers.size){
+      tuneGroup();privateControls();
+      if(session.confidential&&!peers.size){$('privateVerify').hidden=true;$('privateCode').value='';$('privateCompare').value='';$('privateStatus').textContent='Aucun participant connecté. Après un départ, créez une nouvelle réunion.';}
+    }
     const capacity=Number.isInteger(data.maxParticipants)&&data.maxParticipants>=2&&data.maxParticipants<=8?data.maxParticipants:4;
     failures=0;status(data.peers.length+' / '+capacity+' participants · '+(peers.size?'Salon ouvert':'En attente d’un invité')+(current.locked?' · Entrées verrouillées':'')+(current.turnStatus==='unavailable'?' · Relais indisponible':''));
   }catch(e){
@@ -1058,7 +1171,7 @@ function syncLocal(){
   for(const p of peers.values())p.queue=p.queue.then(()=>attachTracks(p)).catch(()=>{p.tile.state.textContent='Média indisponible.';});
 }
 async function media(kind,button){
-  if(!current)return;const session=current;mediaError('');button.disabled=true;
+  if(!current||!privateReady())return;const session=current;mediaError('');button.disabled=true;
   try{
     const old=kind==='audio'?audio:camera;
     if(old){old.stop();if(kind==='audio')audio=null;else camera=null;}
@@ -1066,16 +1179,16 @@ async function media(kind,button){
       if(!navigator.mediaDevices?.getUserMedia)throw Error('Accès au média indisponible.');
       if(kind==='audio')prepareAudioContext();
       const stream=await navigator.mediaDevices.getUserMedia(captureConstraints(kind));
-      const t=kind==='audio'?stream.getAudioTracks()[0]:stream.getVideoTracks()[0];if(current!==session){stream.getTracks().forEach(x=>x.stop());return;}
+      const t=kind==='audio'?stream.getAudioTracks()[0]:stream.getVideoTracks()[0];if(current!==session||!privateReady()){stream.getTracks().forEach(x=>x.stop());return;}
       if(!t||t.readyState!=='live'){stream.getTracks().forEach(x=>x.stop());throw new DOMException('No live track','NotFoundError');}
       if(kind==='audio'){audio=t;startMicMeter();}else camera=t;
       t.onended=()=>{if(kind==='audio'&&audio===t)audio=null;if(kind==='video'&&camera===t)camera=null;syncLocal();};
     }syncLocal();
-  }catch(e){if(current===session)mediaError(friendlyMediaError(e,kind));}finally{button.disabled=false;}
+  }catch(e){if(current===session)mediaError(friendlyMediaError(e,kind));}finally{button.disabled=!privateReady();}
 }
 $('mic').onclick=()=>{resumeRemoteMedia();void media('audio',$('mic'));};$('cam').onclick=()=>{resumeRemoteMedia();void media('video',$('cam'));};
 $('screen').onclick=async()=>{
-  if(!current)return;const session=current;mediaError('');
+  if(!current||!privateReady())return;const session=current;mediaError('');
   if(!screen&&videoMode==='audio'){mediaError('Sélectionnez « Audio et partage d’écran » pour partager votre écran.');return;}
   $('screen').disabled=true;
   try{
@@ -1083,7 +1196,7 @@ $('screen').onclick=async()=>{
     else{
       if(!navigator.mediaDevices?.getDisplayMedia)throw Error('Partage d’écran non pris en charge par ce navigateur.');
       const s=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:15,max:30}},audio:false});
-      if(current!==session){s.getTracks().forEach(x=>x.stop());return;}
+      if(current!==session||!privateReady()){s.getTracks().forEach(x=>x.stop());return;}
       const t=s.getVideoTracks()[0];if(!t||t.readyState!=='live'){s.getTracks().forEach(x=>x.stop());throw new DOMException('No live track','NotFoundError');}
       screen=t;t.onended=()=>{if(screen===t){screen=null;syncLocal();}};
     }syncLocal();
@@ -1118,7 +1231,7 @@ $('lock').onclick=async()=>{
   }catch(e){if(current===session)$('inviteStatus').textContent=e.message;}
   finally{if(current===session){lockEpoch++;lockPending=false;button.disabled=false;}}
 };
-$('chatForm').addEventListener('submit',e=>{e.preventDefault();const text=$('message').value.trim();if(!text||text.length>1000)return;let sent=0;for(const p of peers.values()){if(p.channel?.readyState==='open'&&p.channel.bufferedAmount<65536){try{p.channel.send(text);sent++;}catch{}}}if(sent){addChat('Vous',text);$('message').value='';}else error('Aucun participant connecté pour recevoir le message.');});
+$('chatForm').addEventListener('submit',e=>{e.preventDefault();const text=$('message').value.trim();if(!text||text.length>1000)return;let sent=0;for(const p of peers.values()){if(!p.closed&&privateAllowed(p)&&p.channel?.readyState==='open'&&p.channel.bufferedAmount<65536){try{p.channel.send(text);sent++;}catch{}}}if(sent){addChat('Vous',text);$('message').value='';}else error('Aucun participant connecté pour recevoir le message.');});
 function startSessionWatchdog(){
   clearInterval(sessionWatchdog);lastServerContact=Date.now();
   // WebRTC media is peer-to-peer. Do not retain it indefinitely if signaling is lost.
@@ -1129,7 +1242,7 @@ function startSessionWatchdog(){
   },1000);
 }
 function reset(clearHash){
-  stopRecording(false);$('recordNotice').hidden=true;
+  stopRecording(false);$('recordNotice').hidden=true;$('privatePanel').hidden=true;$('privateVerify').hidden=true;$('privateCode').value='';$('privateCompare').value='';for(const id of ['mic','cam','screen','message'])$(id).disabled=false;
   stopped=true;lockEpoch++;lockPending=false;$('lock').disabled=false;$('inviteStatus').textContent='';
   viewMode='auto';videoMode='all';$('videoMode').value='all';refreshPinOptions();$('viewSettings').open=false;
   clearTimeout(timer);clearInterval(sessionWatchdog);sessionWatchdog=0;stopSpeakerTracking();stopVideoHealth();for(const id of peers.keys())removePeer(id);
@@ -1142,7 +1255,7 @@ async function leave(){
   const old=current,endsRoom=Boolean(old.host);
   if(endsRoom&&!window.confirm('Terminer la réunion pour tous les participants ?'))return;
   // Stop polling and disconnect local media immediately, even if the request fails.
-  stopped=true;clearTimeout(timer);reset(endsRoom);
+  stopped=true;clearTimeout(timer);reset(endsRoom||old.confidential);
   try{await api('leave',{},old.token,true);}
   catch(e){if(!current&&e.status!==401)error(endsRoom?'Réunion quittée. Si le serveur n’a pas reçu la fermeture, le salon expirera après deux minutes sans activité de l’organisateur.':e.message);}
 }
@@ -1157,7 +1270,7 @@ function recordingSupported(){
 }
 function updateRecording(data){
   if(!current)return;
-  current.recording=data.recording===true;
+  current.recording=!current.confidential&&data.recording===true;
   $('record').hidden=!current.recording||!recordingSupported();
   const names=Array.isArray(data.recorders)?data.recorders:[];
   $('recordNotice').hidden=!names.length&&!capture;
