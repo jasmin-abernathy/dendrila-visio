@@ -151,3 +151,11 @@ footer a{color:var(--green)}
 #inviteMessage{width:100%;font:inherit;border:1px solid #9db5a8;border-radius:.65rem;padding:.65rem .85rem;resize:vertical}
 
 .recipientRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.45rem;padding:.4rem 0;border-bottom:1px solid var(--line)}
+
+#privatePanel {overflow-wrap:anywhere}
+#privateCode,#privateCompare,#otp,#resetOtp {width:100%;min-width:0;box-sizing:border-box}
+#privateCode {font:1rem/1.6 monospace;letter-spacing:.04em;resize:vertical;min-height:8rem;background:transparent;color:inherit;padding:.6rem;overflow-wrap:anywhere}
+#privatePanel button,#planActions button,#emergency button {margin-block:.35rem;white-space:normal;max-width:100%}
+#otpField,#planActions,#emergency {margin-block:1rem}
+#privateUnavailable {display:block;margin-block:.5rem}
+#privateUnavailable[hidden] {display:none}

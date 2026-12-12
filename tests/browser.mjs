@@ -48,6 +48,11 @@ try{
     }
   }
   await host.goto(origin,{waitUntil:'domcontentloaded'});await dimensions(host,'lobby');
+  assert.deepEqual(await host.evaluate(()=>api('capabilities',{},null)),{mfa:false,privateEnabled:false});
+  assert(await host.locator('#confidential').isDisabled());
+  assert(await host.locator('#privateUnavailable').isVisible());
+  assert(await host.locator('#otp').isHidden());
+  assert.match(await host.locator('.notice').textContent(),/audit indépendant/);
   await host.locator('#deviceTest summary').click();
   await host.locator('#testCam').click();
   await host.locator('#testMic').click();
@@ -196,7 +201,9 @@ try{
   await host.locator('#play').waitFor({state:'visible',timeout:15000});
   assert.equal(await host.locator('#play').textContent(),'Activer le son');
   await dimensions(host,'son-bloque-video-bidirectionnelle');
-  await host.evaluate(()=>{window.testRemoteAudioBlocked=false;});
+  // Unblock in the actual user gesture, not before it: automatic media repair
+  // could otherwise resume sound and hide the button before Playwright clicks.
+  await host.evaluate(()=>document.getElementById('play').addEventListener('click',()=>{window.testRemoteAudioBlocked=false;},{capture:true,once:true}));
   await host.locator('#play').click();
   await host.waitForFunction(()=>[...peers.values()].every(p=>!p.tile.sound.paused&&p.tile.sound.srcObject.getAudioTracks().length===1&&p.tile.sound.srcObject.getVideoTracks().length===0),{},{timeout:15000});
   await host.locator('#play').waitFor({state:'hidden',timeout:15000});

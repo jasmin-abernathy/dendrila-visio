@@ -19,3 +19,8 @@ Header always set Content-Security-Policy "default-src 'none'; script-src 'self'
         Header always set Cache-Control "no-store"
     </IfModule>
 </Files>
+<Files "index.html">
+    <IfModule mod_headers.c>
+        Header always set Cache-Control "no-store"
+    </IfModule>
+</Files>
