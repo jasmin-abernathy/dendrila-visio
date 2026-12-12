@@ -167,8 +167,19 @@ async function preparePrivateVerification(p){
   try{
     // The browser must confirm the selected path is relay-only at both ends.
     const stats=await p.pc.getStats();
-    const pairs=[...stats.values()].filter(r=>r.type==='transport'&&r.selectedCandidatePairId).map(r=>stats.get(r.selectedCandidatePairId));
+    const transports=[...stats.values()].filter(r=>r.type==='transport'&&r.selectedCandidatePairId);
+    const pairs=transports.map(r=>stats.get(r.selectedCandidatePairId));
     if(!pairs.length||pairs.some(pair=>!pair||stats.get(pair.localCandidateId)?.candidateType!=='relay'||stats.get(pair.remoteCandidateId)?.candidateType!=='relay'))throw Error('Relais non vérifiable.');
+    // Bind the comparison to the certificates actually used by DTLS, not just
+    // to the signalled SDP syntax. Missing stats are a hard failure here.
+    const certFingerprint=id=>{
+      const cert=stats.get(id);
+      if(cert?.type!=='certificate'||cert.fingerprintAlgorithm?.toLowerCase()!=='sha-256')throw Error('Certificat non vérifiable.');
+      const value=cert.fingerprint?.replace(/:/g,'').toLowerCase();
+      if(!/^[0-9a-f]{64}$/.test(value||''))throw Error('Certificat non vérifiable.');
+      return value;
+    };
+    if(transports.some(t=>t.dtlsState!=='connected'||certFingerprint(t.localCertificateId)!==p.localFingerprint||certFingerprint(t.remoteCertificateId)!==p.remoteFingerprint))throw Error('Certificat DTLS incohérent.');
     const code=await fingerprintCode(p.localFingerprint,p.remoteFingerprint,session.room);
     if(current!==session||p.closed||p.verified||p.pc.connectionState!=='connected'||peers.get(p.id)!==p)return;
     p.verificationCode=code;$('privateCode').value=code;$('privateVerify').hidden=false;
