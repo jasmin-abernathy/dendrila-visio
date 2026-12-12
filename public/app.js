@@ -182,7 +182,7 @@ async function preparePrivateVerification(p){
     if(transports.some(t=>t.dtlsState!=='connected'||certFingerprint(t.localCertificateId)!==p.localFingerprint||certFingerprint(t.remoteCertificateId)!==p.remoteFingerprint))throw Error('Certificat DTLS incohérent.');
     const code=await fingerprintCode(p.localFingerprint,p.remoteFingerprint,session.room);
     if(current!==session||p.closed||p.verified||p.pc.connectionState!=='connected'||peers.get(p.id)!==p)return;
-    p.verificationCode=code;$('privateCode').value=code;$('privateVerify').hidden=false;
+    p.verificationCode=code;$('privateCompare').disabled=false;$('verifyPrivate').disabled=false;$('privateCode').value=code.match(/.{8}/g).join(' ');$('copyFeedback').textContent='';$('privateVerify').hidden=false;
     $('privateStatus').textContent='Échanges bloqués jusqu’à vérification de l’empreinte.';
   }catch{
     // Some browsers publish the selected-pair/certificate stats a little after
@@ -194,17 +194,40 @@ async function preparePrivateVerification(p){
     }else privateFailure(p,'Vérification du relais ou des certificats impossible.');
   }finally{p.preparingVerification=false;}
 }
-$('verifyPrivate').onclick=async()=>{
-  const p=[...peers.values()][0];
-  if(!current?.confidential||!p||p.closed||p.pc.connectionState!=='connected'||!p.verificationCode)return;
-  if($('privateCompare').value.trim().toLowerCase()!==p.verificationCode){
-    privateFailure(p,'Les empreintes ne correspondent pas.');return;
+$('copyFingerprint').onclick=async()=>{
+  if(!current?.confidential||$('privateVerify').hidden)return;
+  try{
+    await navigator.clipboard.writeText($('privateCode').value);
+    $('copyFeedback').textContent='Empreinte copiée. Envoyez-la par le canal de confiance convenu.';
+  }catch{$('privateCode').select();$('copyFeedback').textContent='Copiez le texte sélectionné.';}
+};
+function finishPrivateCheck(p){
+  if(p.closed||p.verified||!current?.confidential||!p.localCheck||peers.get(p.id)!==p)return;
+  if(!p.remoteCheck){
+    $('privateStatus').textContent='Votre comparaison a réussi. En attente de la vérification de l’autre personne.';
+    return;
   }
-  p.verified=true;p.tile.state.textContent='Vérifié';$('privateVerify').hidden=true;$('privateCompare').value='';$('privateCode').value='';
-  $('privateStatus').textContent='Empreinte vérifiée localement. Échanges autorisés pour cette connexion.';
+  if(p.pc.connectionState!=='connected')return;
+  p.verified=true;p.tile.state.textContent='Vérifié';$('privateVerify').hidden=true;$('privateCode').value='';
+  $('privateStatus').textContent='Les deux participants ont confirmé la comparaison. Vous pouvez activer vos appareils.';
   privateControls();
   for(const t of p.stream.getTracks())bindRemoteTrack(p,t);
   ensurePeerAnalysis(p);p.queue=p.queue.then(()=>attachTracks(p)).catch(()=>privateFailure(p,'Erreur média.'));
+}
+function announceCheck(p){
+  if(p.closed||!p.localCheck||p.control?.readyState!=='open')return;
+  try{p.control.send('verified-v1');}catch{privateFailure(p,'Confirmation impossible.');}
+}
+$('verifyPrivate').onclick=async()=>{
+  const p=[...peers.values()][0];
+  if(!current?.confidential||!p||p.closed||p.pc.connectionState!=='connected'||!p.verificationCode)return;
+  const value=$('privateCompare').value.replace(/[\s:-]/g,'').toLowerCase();
+  if(!/^[a-f0-9]{64}$/.test(value)){$('copyFeedback').textContent='Collez les 64 caractères de l’empreinte complète.';return;}
+  if(value!==p.verificationCode){
+    privateFailure(p,'Les empreintes ne correspondent pas.');return;
+  }
+  p.localCheck=true;$('privateCompare').value='';$('privateCompare').disabled=true;$('verifyPrivate').disabled=true;
+  announceCheck(p);finishPrivateCheck(p);
 };
 function store(value){try{if(value)sessionStorage.setItem('dendrila-session',JSON.stringify(value));else sessionStorage.removeItem('dendrila-session');}catch{}}
 function stored(){try{return JSON.parse(sessionStorage.getItem('dendrila-session')||'null');}catch{return null;}}
@@ -353,6 +376,28 @@ $('testSound').onclick=async()=>{
   }
 };
 
+let mfaEnabled=false,planGrant=null;
+function readOtp(id='otp'){const code=$(id).value.trim();$(id).value='';return code;}
+function updateFactorFields(){
+  $('otpField').hidden=!mfaEnabled||(invitePattern.test(invitation())&&!invitePattern.test(hostKey()));
+  $('resetOtpField').hidden=!mfaEnabled;
+}
+function planProof(invite){
+  if(planGrant?.invite===invite&&planGrant.until>Date.now()&&!$('otp').value.trim())return {grant:planGrant.token};
+  return {otp:readOtp()};
+}
+function saveGrant(data,invite){
+  if(data.grant)planGrant={invite,token:data.grant,until:Date.now()+890000};
+}
+function forgetPlan(){
+  planGrant=null;notifyContext=null;$('guestLink').value='';$('hostLink').value='';
+  $('recipientList').replaceChildren();$('individualInvites').hidden=true;$('scheduleResult').hidden=true;
+  $('planActions').hidden=true;$('emailInvite').removeAttribute('href');
+  for(const id of ['calendarInvite','guestCalendar']){
+    if($(id).href.startsWith('blob:'))URL.revokeObjectURL($(id).href);
+    $(id).removeAttribute('href');
+  }
+}
 function manualAccess(){return new URLSearchParams(location.hash.slice(1)).get('access')||'';}
 function hostKey(){return new URLSearchParams(location.hash.slice(1)).get('host')||'';}
 function configureSchedule(){
@@ -382,6 +427,8 @@ function setCalendar(anchor,title,starts,link,uid){
   anchor.href=URL.createObjectURL(new Blob([lines.map(fold).join('\r\n')],{type:'text/calendar;charset=utf-8'}));
 }
 function showSchedule(data){
+  forgetPlan();saveGrant(data,data.invite);
+  $('planActions').hidden=false;$('managePlan').hidden=true;$('planStatus').textContent='';
   const guest=inviteUrl(data.invite,data.confidential===true),host=guest+'&host='+data.hostKey;
   const when=new Date(data.starts*1000).toLocaleString();
   $('scheduleInfo').textContent=data.title+' — '+when+'. Ouverture possible 15 minutes avant.';
@@ -409,7 +456,7 @@ function showRecipients(items,invite,key,title){
     copy.onclick=async()=>{
       copy.disabled=true;
       try{
-        const r=await api('manualLink',{invite,hostKey:key,email:item.email},null);
+        const r=await api('manualLink',{invite,hostKey:key,email:item.email,...planProof(invite)},null);
         const link=inviteUrl(invite)+'&access='+r.access;
         try{await navigator.clipboard.writeText(link);$('notifyStatus').textContent='Lien individuel copié pour '+item.email+'. Aucun e-mail envoyé.';}
         catch{window.prompt('Copiez ce lien individuel :',link);}
@@ -426,7 +473,7 @@ $('sendSelected').onclick=async()=>{
   const ctx=notifyContext,subject=$('inviteSubject').value,message=$('inviteMessage').value;
   $('sendSelected').disabled=true;
   try{
-    const data=await api('notify',{invite:ctx.invite,hostKey:ctx.key,recipients,subject,message},null);
+    const data=await api('notify',{invite:ctx.invite,hostKey:ctx.key,recipients,subject,message,...planProof(ctx.invite)},null);
     if(notifyContext!==ctx)return;
     const accepted=data.invitations.filter(x=>recipients.includes(x.email)&&x.sent).length;
     showRecipients(data.invitations,ctx.invite,ctx.key,'');$('inviteSubject').value=subject;$('inviteMessage').value=message;
@@ -452,7 +499,9 @@ async function refreshLobby(epoch){
     $('enter').disabled=waiting&&(!host||Date.now()/1000<data.starts-900);
     $('guestCalendar').hidden=!waiting||data.confidential===true;
     if(waiting&&!data.confidential)setCalendar($('guestCalendar'),data.title,data.starts,location.href,key);
-    if(host&&waiting&&!notifyContext){
+    $('planActions').hidden=!(host&&waiting);
+    $('managePlan').hidden=!mfaEnabled||!!notifyContext||!data.requiresCode;
+    if(host&&waiting&&!notifyContext&&!mfaEnabled){
       const privateKey=hostKey();
       try{
         const list=await api('inviteList',{invite:key,hostKey:privateKey},null);
@@ -462,6 +511,32 @@ async function refreshLobby(epoch){
   }catch(e){if(epoch!==lobbyEpoch||current)return;$('lobbyStatus').hidden=false;$('lobbyStatus').textContent=e.message;$('enter').disabled=false;}
   if(epoch===lobbyEpoch&&!current)lobbyTimer=setTimeout(()=>refreshLobby(epoch),15000);
 }
+$('managePlan').onclick=async()=>{
+  const invite=invitation(),key=hostKey(),epoch=lobbyEpoch;
+  try{
+    const list=await api('inviteList',{invite,hostKey:key,...planProof(invite)},null);
+    if(epoch!==lobbyEpoch||current)return;
+    saveGrant(list,invite);showRecipients(list.invitations,invite,key,'Réunion');$('managePlan').hidden=true;
+    $('planStatus').textContent='Accès aux invitations ouvert pour 15 minutes.';
+  }catch(e){$('planStatus').textContent=e.message;}
+};
+$('cancelPlan').onclick=async()=>{
+  const invite=notifyContext?.invite||invitation(),key=notifyContext?.key||hostKey();
+  if(!confirm('Annuler cette réunion et invalider tous ses liens ?'))return;
+  try{
+    await api('cancelPlan',{invite,hostKey:key,...planProof(invite)},null);
+    history.replaceState(null,'',location.pathname);forgetPlan();configureLobby();
+    $('meetingEnded').hidden=false;$('meetingEnded').textContent='Réunion annulée. Les liens ne sont plus valides.';
+  }catch(e){$('planStatus').textContent=e.message;}
+};
+$('revokeAll').onclick=async()=>{
+  if(!confirm('Fermer toutes les réunions et annuler toutes les invitations programmées sur cette instance ?'))return;
+  try{
+    await api('revokeAll',{password:$('password').value,identifier:$('identifier').value.trim(),otp:readOtp()},null);
+    $('password').value='';forgetPlan();store(null);$('emergency').open=false;error('');
+    $('meetingEnded').hidden=false;$('meetingEnded').textContent='Les accès ont été révoqués.';
+  }catch(e){error(e.message);}
+};
 function recoveryToken(){return new URLSearchParams(location.hash.slice(1)).get('reset')||'';}
 $('recoveryForm').addEventListener('submit',async e=>{
   e.preventDefault();$('recoverySend').disabled=true;
@@ -476,13 +551,14 @@ $('resetForm').addEventListener('submit',async e=>{
   if(new TextEncoder().encode(password).length>72){$('resetStatus').textContent='Le code ne doit pas dépasser 72 octets.';return;}
   $('resetSubmit').disabled=true;
   try{
-    await api('resetPassword',{resetToken:token,password},null);$('newPassword').value='';$('confirmPassword').value='';
+    await api('resetPassword',{resetToken:token,password,otp:readOtp('resetOtp')},null);$('newPassword').value='';$('confirmPassword').value='';
     history.replaceState(null,'',location.pathname);configureLobby();$('recoveryDetails').open=true;
     $('recoveryStatus').textContent='Votre code a été réinitialisé. Vous pouvez maintenant créer une réunion.';
   }catch(e){$('resetStatus').textContent=e.message;}finally{$('resetSubmit').disabled=false;}
 });
 function configureLobby(){
   const guest=invitePattern.test(invitation()),reset=invitePattern.test(recoveryToken());
+  forgetPlan();updateFactorFields();$('otp').value='';$('resetOtp').value='';$('emergency').hidden=guest||reset;
   $('resetPanel').hidden=!reset;$('entry').hidden=reset;$('recoveryDetails').hidden=guest||reset;
   $('deviceTest').hidden=reset;
   if(reset){$('deviceTest').open=false;$('scheduleResult').hidden=true;$('newPassword').focus();}
@@ -495,6 +571,10 @@ function configureLobby(){
   if(guest){$('guestCode').value='';$('deviceTest').open=true;void refreshLobby(lobbyEpoch);}
 }
 configureLobby();
+void api('capabilities',{},null).then(data=>{
+  mfaEnabled=data.mfa===true;updateFactorFields();
+  $('confidential').disabled=data.privateEnabled!==true;$('privateUnavailable').hidden=data.privateEnabled===true;
+}).catch(()=>{mfaEnabled=true;updateFactorFields();});
 $('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'')+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('access')||'')?'&access='+new URLSearchParams(u.hash.slice(1)).get('access'):'');if(new URLSearchParams(u.hash.slice(1)).get('private')==='1')location.hash+='&private=1';configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
 window.addEventListener('hashchange',()=>{if(!current)configureLobby();});
 $('entry').addEventListener('submit',async e=>{
@@ -508,16 +588,16 @@ $('entry').addEventListener('submit',async e=>{
     if(!invitePattern.test(key)&&$('schedule').checked){
       const starts=Math.floor(new Date($('scheduleDate').value).getTime()/1000);
       if(!Number.isFinite(starts)||starts<=Date.now()/1000)throw new Error('Choisissez une date future.');
-      const planned=await api('schedule',{name,password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked,confidential:$('confidential').checked},null);
+      const planned=await api('schedule',{name,otp:readOtp(),password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked,confidential:$('confidential').checked},null);
       if(Boolean(planned.confidential)!==expectedPrivate)throw Error('Le serveur ne prend pas en charge ce mode.');
       showSchedule(planned);$('password').value='';return;
     }
-    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey(),confidential:privateLink()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),access:manualAccess(),previous:privateLink()?'':prior?.invite===key?prior.token:'',confidential:privateLink()},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked,confidential:$('confidential').checked},null);
-    if(Boolean(current.confidential)!==expectedPrivate||(current.confidential===true&&(!current.iceServers?.length||current.turnStatus!=='ready'||!crypto.subtle))){
+    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey(),...planProof(key),confidential:privateLink()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),access:manualAccess(),previous:privateLink()?'':prior?.invite===key?prior.token:'',confidential:privateLink()},null)):await api('create',{name,otp:readOtp(),password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked,confidential:$('confidential').checked},null);
+    if(Boolean(current.confidential)!==expectedPrivate||(current.confidential===true&&(!crypto.subtle||(current.host?(!current.iceServers?.length||current.turnStatus!=='ready'):current.turnStatus!=='waiting')))){
       const old=current;current=null;await api('leave',{},old.token).catch(()=>{});throw Error('Connexion privée indisponible.');
     }
     clearTimeout(lobbyTimer);lobbyEpoch++;stopDeviceTest();$('deviceTest').open=false;
-    $('scheduleResult').hidden=true;$('individualInvites').hidden=true;notifyContext=null;updateRecording(current);
+    forgetPlan();$('renewPrivate').hidden=!current.host||!current.confidential;updateRecording(current);
     current.name=name;resetHands();refreshPinOptions();store(current.confidential?null:{invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite)+(invitePattern.test(manualAccess())?'&access='+manualAccess():''));
     $('privatePanel').hidden=!current.confidential;$('privateVerify').hidden=true;$('admitPrivate').hidden=true;
     $('privateStatus').textContent='En attente du participant.';$('privateCode').value='';$('privateCompare').value='';
@@ -838,8 +918,12 @@ function sendMediaState(p){
 }
 function bindMediaControl(p,channel){
   p.control=channel;
-  channel.onopen=()=>sendMediaState(p);
+  channel.onopen=()=>{announceCheck(p);sendMediaState(p);};
+  channel.onclose=()=>{if(current?.confidential&&!p.closed)privateFailure(p,'Canal de vérification fermé.');};
   channel.onmessage=e=>{
+    if(!p.closed&&current?.confidential&&e.data==='verified-v1'&&p.control===channel){
+      p.remoteCheck=true;finishPrivateCheck(p);return;
+    }
     if(p.closed||!privateAllowed(p)||typeof e.data!=='string'||e.data.length>256)return;
     try{
       const data=JSON.parse(e.data);
@@ -1121,12 +1205,19 @@ async function handleSignal(p,s){
 async function poll(){
   if(stopped||polling||!current)return;polling=true;const session=current,epoch=handEpoch,roomEpoch=lockEpoch;
   try{
-    const data=await api('poll',{ack},session.token);if(stopped||current!==session)return;
+    const rev=session.revision||0;
+    const data=await api('poll',{ack,needRelay:session.turnStatus==='waiting'},session.token);
+    if(stopped||current!==session||rev!==(session.revision||0)||session.renewing)return;
     lastServerContact=Date.now();
     if(!lockPending&&roomEpoch===lockEpoch)setRoomLocked(data.locked);
     if(Boolean(session.confidential)!==Boolean(data.confidential)){reset(true);error('Mode de confidentialité incohérent.');return;}
     updateRecording(data);
     if(session.confidential){
+      if(data.admitted&&session.turnStatus==='waiting'){
+        if(!data.iceServers?.length||data.turnStatus!=='ready'){reset(true);error('Relais privé indisponible.');return;}
+        session.iceServers=data.iceServers;session.turnStatus='ready';
+      }
+      if(!data.admitted&&data.peers.some(p=>p.id!==session.peer)){reset(true);error('Admission invalide.');return;}
       const waiting=data.waiting?.[0];
       $('admitPrivate').hidden=!session.host||!waiting;
       $('admitPrivate').onclick=async()=>{
@@ -1148,7 +1239,7 @@ async function poll(){
     for(const s of data.signals){
       const p=peers.get(s.src);
       if(p){p.queue=p.queue.then(()=>handleSignal(p,s)).catch(()=>{if(session.confidential)privateFailure(p,'Signalisation privée invalide.');else if(!p.closed)p.tile.state.textContent='La connexion média est interrompue.';});await p.queue;}
-      if(current!==session||stopped)return;
+      if(current!==session||stopped||rev!==(session.revision||0))return;
       ack=Math.max(ack,s.id);
     }
     if(oldCount!==peers.size){
@@ -1222,6 +1313,25 @@ $('screen').onclick=async()=>{
   }catch(e){if(current===session)mediaError(friendlyMediaError(e,'screen'));}finally{screenControl();}
 };
 $('play').onclick=()=>{prepareAudioContext();resumeRemoteMedia();};
+$('renewPrivate').onclick=async()=>{
+  const session=current;
+  if(!session?.host||!session.confidential||session.renewing)return;
+  if(!confirm('Déconnecter l’invité éventuel et remplacer le lien ? Une nouvelle vérification sera nécessaire.'))return;
+  session.renewing=true;session.revision=(session.revision||0)+1;
+  $('renewPrivate').disabled=true;$('admitPrivate').hidden=true;
+  for(const id of peers.keys())removePeer(id);
+  privateControls();$('messages').replaceChildren();$('message').value='';
+  $('privateVerify').hidden=true;$('privateCompare').value='';$('privateCode').value='';
+  try{
+    const result=await api('renewPrivate',{invite:session.invite},session.token);
+    if(current!==session)return;
+    session.invite=result.invite;history.replaceState(null,'',inviteUrl(session.invite));
+    $('privateStatus').textContent='Ancien accès révoqué. Copiez le nouveau lien pour inviter une personne.';
+    $('inviteStatus').textContent='';
+  }catch{
+    if(current===session){reset(true);void api('leave',{},session.token,true).catch(()=>{});error('Remplacement non confirmé. Recréez la réunion.');}
+  }finally{session.renewing=false;$('renewPrivate').disabled=false;}
+};
 $('copy').onclick=async()=>{if(!current)return;
   const link=inviteUrl(current.invite);
   try{await navigator.clipboard.writeText(link);$('inviteStatus').textContent='Invitation copiée.';}

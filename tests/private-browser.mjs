@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawn,execFileSync} from 'node:child_process';
 import net from 'node:net';
+import {createHmac,randomBytes} from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 const relay=process.env.VISIO_TEST_COTURN_URL,secret=process.env.VISIO_TEST_COTURN_SECRET;
@@ -24,6 +25,8 @@ const hash=execFileSync('php',['-r','echo password_hash($argv[1],PASSWORD_DEFAUL
 const cfg={origin,password_hash:hash,rate_secret:'local-test',database:join(dir,'db.sqlite'),ice_servers:[],turn_provider:'coturn',coturn:{urls:[relay],shared_secret:secret},confidential_enabled:true};
 const php=execFileSync('php',['-r','echo var_export(json_decode($argv[1],true),true);',JSON.stringify(cfg)],{encoding:'utf8'});
 const config=join(dir,'config.php');writeFileSync(config,'<?php return '+php+';');
+const key=randomBytes(20),codes=[randomBytes(12).toString('hex'),randomBytes(12).toString('hex')];
+writeFileSync(join(dir,'organizer-mfa.json'),JSON.stringify({key:key.toString('base64'),recovery:codes.map(c=>createHmac('sha256',key).update('backup:'+c).digest('hex'))}),{mode:0o600});
 const server=spawn('php',['-S','127.0.0.1:'+port,'-t',resolve('public'),resolve('tests/router.php')],{env:{...process.env,DENDRILA_VISIO_CONFIG:config},stdio:'ignore'});
 let browser;
 try{
@@ -41,7 +44,7 @@ try{
       })));throw e;
     }
   };
-  await host.goto(origin);await host.locator('#name').fill('Host');await host.locator('#password').fill(pwd);
+  await host.goto(origin);await host.locator('#name').fill('Host');await host.locator('#password').fill(pwd);await host.locator('#otp').fill(codes.shift());
   await host.locator('#confidential').check();assert(await host.locator('#allowRecording').isDisabled());
   await host.locator('#enter').click();await show(host,'#privatePanel');
   assert.match(host.url(),/private=1/);assert(await host.locator('#mic').isDisabled());
@@ -51,19 +54,27 @@ try{
   await host.locator('#admitPrivate').click();
   await Promise.all([show(host,'#privateVerify'),show(guest,'#privateVerify')]);
   const a=await host.locator('#privateCode').inputValue(),b=await guest.locator('#privateCode').inputValue();
-  assert.match(a,/^[a-f0-9]{64}$/);assert.equal(a,b);
+  assert.match(a.replaceAll(' ',''),/^[a-f0-9]{64}$/);assert.equal(a,b);
   for(const p of [host,guest]){
     assert(await p.locator('#mic').isDisabled());assert(await p.locator('#cam').isDisabled());assert(await p.locator('#send').isDisabled());
     assert(await p.locator('#record').isHidden());
     assert.equal(await p.evaluate(()=>[...peers.values()].flatMap(p=>p.pc.getSenders()).filter(s=>s.track).length),0);
   }
   await host.locator('#privateCompare').fill(b);await host.locator('#verifyPrivate').click();
-  await guest.locator('#privateCompare').fill(a);await guest.locator('#verifyPrivate').click();
+  assert(await host.locator('#mic').isDisabled());assert(await host.locator('#send').isDisabled());
+  await guest.locator('#privateCompare').fill(a.replaceAll(' ','').toUpperCase());await guest.locator('#verifyPrivate').click();
   await host.locator('#cam').click();await host.locator('#mic').click();
   await guest.waitForFunction(()=>document.querySelector('.peerTile video')?.videoWidth>0,{},{timeout:25000});
   await host.locator('#message').fill('test only');await host.locator('#send').click();
   await guest.getByText('Host : test only').waitFor();
   console.log('Private browser positive scenario OK: real relay-only path, verified certificates, blocked media before verification, working video and chat.');
+  const old=host.url();
+  host.once('dialog',d=>d.accept());await host.locator('#renewPrivate').click();
+  await host.waitForFunction(old=>location.href!==old,old);
+  await show(guest,'#lobby');assert(await host.locator('#mic').isDisabled());
+  assert.equal(await host.locator('.peerTile').count(),0);
+  assert.equal(await host.locator('#messages').textContent(),'');
+  console.log('Private revocation terminated the peer and replaced the invitation.');
   // Test a second room where a mismatched fingerprint blocks the connection.
   host.once('dialog',d=>d.accept());await host.locator('#leave').click();await show(guest,'#lobby');
   await Promise.all(contexts.map(c=>c.close()));
@@ -72,7 +83,7 @@ try{
   const fresh=await Promise.all([1,2].map(()=>browser.newContext({ignoreHTTPSErrors:true,permissions:['camera','microphone']})));
   [host,guest]=await Promise.all(fresh.map(c=>c.newPage()));for(const p of [host,guest])p.on('pageerror',e=>errors.push(String(e)));
   await host.goto(origin);
-  await host.locator('#name').fill('Host');await host.locator('#password').fill(pwd);await host.locator('#confidential').check();await host.locator('#enter').click();await show(host,'#privatePanel');
+  await host.locator('#name').fill('Host');await host.locator('#password').fill(pwd);await host.locator('#otp').fill(codes.shift());await host.locator('#confidential').check();await host.locator('#enter').click();await show(host,'#privatePanel');
   await guest.goto(host.url());await guest.locator('#name').fill('Guest');await guest.locator('#enter').click();await show(host,'#admitPrivate');await host.locator('#admitPrivate').click();
   await show(host,'#privateVerify');await host.locator('#privateCompare').fill('0'.repeat(64));await host.locator('#verifyPrivate').click();
   assert(await host.locator('#mic').isDisabled());assert(await host.locator('#send').isDisabled());

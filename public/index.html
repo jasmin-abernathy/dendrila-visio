@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
-<link rel="stylesheet" href="style.css?v=0.1.0-a20-private-preview">
-<script src="app.js?v=0.1.0-a20-private-preview" defer></script>
+<link rel="stylesheet" href="style.css?v=0.1.0-a21-private-preview">
+<script src="app.js?v=0.1.0-a21-private-preview" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -44,18 +44,32 @@
   <form id="entry">
     <div id="codeField" hidden><label for="guestCode">Code individuel reçu par e-mail</label><input id="guestCode" autocomplete="off" spellcheck="false" maxlength="32"></div>
     <label for="name">Prénom ou pseudonyme</label><input id="name" maxlength="60" autocomplete="nickname" required>
-    <div id="hostFields"><label for="identifier">Identifiant organisateur (si configuré)</label><input id="identifier" type="email" autocomplete="username"><label for="password">Code organisateur</label><input id="password" type="password" autocomplete="current-password"><label><input id="confidential" type="checkbox"> Mode privé renforcé (expérimental, deux personnes)</label><p id="privateEntryHelp" class="muted" hidden>Relais privé obligatoire. Lien à usage unique, admission manuelle et comparaison des empreintes par un canal indépendant. Sans enregistrement intégré. Ne pas utiliser pour des communications à haut risque avant audit indépendant.</p><label><input id="allowRecording" type="checkbox"> Autoriser les participants à enregistrer localement</label>
+    <div id="hostFields"><label for="identifier">Identifiant organisateur (si configuré)</label><input id="identifier" type="email" autocomplete="username"><label for="password">Code organisateur</label><input id="password" type="password" autocomplete="current-password"><label><input id="confidential" type="checkbox" disabled> Mode privé renforcé (expérimental, deux personnes)</label><small id="privateUnavailable">Mode indisponible sur cette instance.</small><p id="privateEntryHelp" class="muted" hidden>Relais privé obligatoire. Lien à usage unique, admission manuelle et comparaison des empreintes par un canal indépendant. Sans enregistrement intégré. Ne pas utiliser pour des communications à haut risque avant audit indépendant.</p><label><input id="allowRecording" type="checkbox"> Autoriser les participants à enregistrer localement</label>
     <label><input id="schedule" type="checkbox"> Programmer une réunion</label>
     <div id="scheduleFields" hidden><label for="scheduleTitle">Titre de la réunion</label><input id="scheduleTitle" maxlength="160"><label for="scheduleDate">Date et heure (heure locale)</label><input type="datetime-local" id="scheduleDate"><label for="participantEmails">Invités (adresses e-mail, une par ligne)</label><textarea id="participantEmails" rows="4" placeholder="personne@exemple.fr"></textarea><p class="muted">Si vous indiquez des invités, l’accès nécessitera un code individuel. Vous pourrez choisir après la création à qui envoyer une invitation. Aucun e-mail ne sera envoyé automatiquement. Sans adresse, le lien commun reste utilisable seul.</p></div></div>
+    <div id="otpField" hidden>
+      <label for="otp">Code de l’application ou code de secours</label>
+      <input id="otp" type="password" maxlength="64" autocomplete="one-time-code" spellcheck="false">
+      <small>Chaque code ne fonctionne qu’une fois. Si vous venez d’en utiliser un, attendez le suivant.</small>
+    </div>
     <button id="enter" class="primary" type="submit">Créer une réunion</button>
     <p class="muted">Vous entrez avec micro et caméra coupés. Activez-les dans le salon.</p>
   </form>
+  <div id="planActions" hidden>
+    <button id="managePlan" type="button">Gérer les invitations</button>
+    <button id="cancelPlan" class="danger" type="button">Annuler cette réunion programmée</button>
+    <p id="planStatus" role="status"></p>
+  </div>
+  <details id="emergency"><summary>Révoquer tous les accès</summary>
+    <p>En cas de perte d’un lien ou de compromission, renseignez vos identifiants organisateur ci-dessus. Cette action termine toutes les réunions et annule toutes les invitations programmées de cette instance.</p>
+    <button type="button" class="danger" id="revokeAll">Révoquer tous les accès</button>
+  </details>
   <details id="recoveryDetails"><summary>Identifiant ou code organisateur oublié ?</summary><form id="recoveryForm"><label for="recoveryEmail">Adresse e-mail de l’organisateur</label><input id="recoveryEmail" type="email" autocomplete="email" required><button type="submit" id="recoverySend">Envoyer un lien de récupération</button><p class="muted" id="recoveryStatus" role="status"></p></form></details>
-  <section id="resetPanel" hidden><h2>Choisir un nouveau code organisateur</h2><p class="muted">Au moins 12 caractères. Le lien est valable 30 minutes et n’est utilisable qu’une fois.</p><form id="resetForm"><label for="newPassword">Nouveau code</label><input id="newPassword" type="password" minlength="12" maxlength="72" autocomplete="new-password" required><label for="confirmPassword">Confirmer le nouveau code</label><input id="confirmPassword" type="password" minlength="12" maxlength="72" autocomplete="new-password" required><button class="primary" type="submit" id="resetSubmit">Réinitialiser mon code</button></form><p id="resetStatus" role="status"></p><a href="./">Retour à l’accueil</a></section>
+  <section id="resetPanel" hidden><h2>Choisir un nouveau code organisateur</h2><p class="muted">Au moins 12 caractères. Le lien est valable 30 minutes et n’est utilisable qu’une fois.</p><form id="resetForm"><label for="newPassword">Nouveau code</label><input id="newPassword" type="password" minlength="12" maxlength="72" autocomplete="new-password" required><label for="confirmPassword">Confirmer le nouveau code</label><input id="confirmPassword" type="password" minlength="12" maxlength="72" autocomplete="new-password" required><div id="resetOtpField" hidden><label for="resetOtp">Code de l’application ou code de secours</label><input id="resetOtp" type="password" autocomplete="one-time-code" maxlength="64"></div><p>La réinitialisation met fin à toutes les réunions et annule les invitations programmées.</p><button class="primary" type="submit" id="resetSubmit">Réinitialiser mon code</button></form><p id="resetStatus" role="status"></p><a href="./">Retour à l’accueil</a></section>
   <section id="scheduleResult" hidden><h2>Réunion programmée</h2><p id="scheduleInfo"></p><label for="guestLink">Lien à envoyer aux participants</label><input id="guestLink" readonly><button id="copyGuest" type="button">Copier l’invitation</button> <a id="emailInvite">Envoyer par e-mail</a> <a id="calendarInvite" download="reunion.ics">Ajouter à mon agenda (.ics)</a><label for="hostLink">Lien privé organisateur (à conserver, ne pas transmettre)</label><input id="hostLink" readonly><button id="copyHost" type="button">Copier mon lien privé</button></section>
   <div id="individualInvites" hidden><h3>Notifications facultatives</h3><p class="muted">Copiez un lien individuel pour le transmettre vous-même, ou sélectionnez les destinataires et personnalisez le message. Aucun courriel ne part sans votre action ; les codes individuels restent privés.</p><div id="recipientList"></div><label for="inviteSubject">Objet du courriel</label><input id="inviteSubject" maxlength="160"><label for="inviteMessage">Votre message</label><textarea id="inviteMessage" rows="5" maxlength="4000"></textarea><button type="button" id="sendSelected">Envoyer aux invités sélectionnés</button><p id="notifyStatus" role="status"></p></div>
   <details id="joinManual"><summary>J’ai reçu une invitation</summary><form id="joinForm"><label for="joinLink">Lien d’invitation</label><input id="joinLink" type="text" autocomplete="off" required placeholder="https://…"><button type="submit">Ouvrir l’invitation</button></form></details>
-  <p class="notice">Les flux audio et vidéo passent directement entre les navigateurs si possible. Certains réseaux nécessitent un relais TURN configuré par l’hébergeur. Ce prototype n’est pas destiné aux communications sensibles.</p>
+  <p class="notice">En mode classique, les flux audio et vidéo passent directement entre les navigateurs si possible. Certains réseaux nécessitent un relais TURN configuré par l’hébergeur. Ce prototype n’est pas destiné aux communications sensibles.</p>
 </section>
 <section id="meeting" hidden>
   <div class="meetingHead"><div><p class="eyebrow">Salon privé</p><h1>Réunion en cours</h1><p id="connection" role="status">Connexion…</p><p id="speakerInfo" class="muted" hidden>Au premier plan : <strong id="speakerName"></strong><span id="speakerMode"></span></p></div><div><button id="play" class="primary" type="button" hidden>Activer la lecture</button><button id="share" type="button" hidden>Partager l’invitation</button><button id="copy" type="button">Copier l’invitation</button><button id="lock" type="button" aria-pressed="false" hidden>Verrouiller les entrées</button></div></div>
@@ -63,12 +77,16 @@
   <section id="privatePanel" class="chat" hidden>
     <h2>Mode privé renforcé — expérimental</h2>
     <p id="privateStatus" role="status">En attente du participant.</p>
+    <button id="renewPrivate" type="button" hidden>Révoquer l’accès et créer un nouveau lien</button>
     <button id="admitPrivate" type="button" hidden>Admettre cette personne</button>
     <div id="privateVerify" hidden>
       <p>Comparez cette empreinte avec celle affichée chez votre interlocuteur, par un moyen indépendant et authentifié (en personne ou via un canal déjà sûr). Ne l’échangez jamais dans cette réunion. Les deux empreintes doivent être identiques.</p>
-      <label for="privateCode">Empreinte de cette connexion</label><input id="privateCode" readonly spellcheck="false" autocomplete="off">
-      <label for="privateCompare">Empreinte reçue de l’interlocuteur</label><input id="privateCompare" spellcheck="false" autocomplete="off" maxlength="80">
-      <button id="verifyPrivate" type="button">Comparer et autoriser mes échanges</button>
+      <label for="privateCode">Empreinte complète de cette connexion</label>
+      <textarea id="privateCode" rows="3" readonly spellcheck="false" autocomplete="off"></textarea>
+      <button id="copyFingerprint" type="button">Copier mon empreinte</button>
+      <p id="copyFeedback" role="status"></p>
+      <label for="privateCompare">Empreinte reçue de l’interlocuteur</label><input id="privateCompare" spellcheck="false" autocomplete="off" maxlength="128" placeholder="Collez ici les 64 caractères reçus">
+      <button id="verifyPrivate" type="button">Comparer les empreintes</button>
     </div>
     <p class="muted">Le relais connaît votre adresse IP. Un navigateur, un appareil ou un serveur web compromis reste un risque. Audit indépendant non réalisé.</p>
   </section>
@@ -109,5 +127,5 @@
 <p id="recordDownload" role="status" hidden><a id="recordFile" download>Télécharger mon enregistrement</a></p>
 <p id="error" role="alert" hidden></p>
 </main>
-<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.2 · build a20-private-preview</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
+<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.2 · build a21-private-preview</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
 </body></html>

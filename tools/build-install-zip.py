@@ -9,7 +9,7 @@ import zipfile
 
 FILES = (
     "LICENSE", "NOTICE.md", "README.md", "SECURITY.md", "docs/deployment.md",
-    "private/config.example.php", "tools/install.php",
+    "private/config.example.php", "tools/install.php", "tools/organizer-mfa.php",
     "public/.htaccess", "public/api.php", "public/app.js", "public/index.html",
     "public/robots.txt", "public/style.css",
 )

@@ -11,6 +11,7 @@ final class ApiError extends RuntimeException {
 }
 function reject(int $code, string $msg): never { throw new ApiError($code,$msg); }
 function respond(int $code, array $data): never {
+    if(PHP_SAPI==='cli'&&$code>=400){fwrite(STDERR,"Maintenance impossible. Vérifiez la configuration privée.\n");exit(1);}
     http_response_code($code);
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
     exit;
@@ -64,7 +65,7 @@ function endRoom(PDO $db,string $room,int $now): void {
 }
 // Coturn REST authentication: temporary timestamp:user and base64 HMAC-SHA1.
 // No permanent shared secret is returned to the browser.
-function coturnIceServers(array $config,array $base): array {
+function coturnIceServers(array $config,array $base,?string $user=null): array {
     try {
         $turn=$config['coturn']??null;
         $secret=$turn['shared_secret']??null;
@@ -75,7 +76,7 @@ function coturnIceServers(array $config,array $base): array {
             if(!is_string($url)||!preg_match('~^turns?:(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]{1,5})?(?:\?transport=(?:udp|tcp))?$~iD',$url))
                 throw new RuntimeException('Invalid Coturn URL');
         }
-        $username=(time()+18000).':'.bin2hex(random_bytes(16));
+        $username=$user??(time()+18000).':'.bin2hex(random_bytes(16));
         return ['iceServers'=>array_merge($base,[['urls'=>$urls,'username'=>$username,'credential'=>base64_encode(hash_hmac('sha1',$username,$secret,true))]]),'turnStatus'=>'ready'];
     } catch (Throwable $e) {
         error_log('Dendrila Visio: Coturn configuration unavailable');
@@ -85,10 +86,10 @@ function coturnIceServers(array $config,array $base): array {
 // Optional managed TURN. A private key file explicitly opts this instance in.
 // Never expose or log the permanent key. Request credentials only after valid entry
 // and after releasing the SQLite write transaction.
-function confidentialIce(array $config): array {
+function confidentialIce(array $config,?string $user=null): array {
     if (($config['confidential_enabled']??false)!==true || ($config['turn_provider']??'auto')!=='coturn' || !str_starts_with((string)($config['origin']??''),'https://'))
         reject(503,'Mode expérimental indisponible : relais privé HTTPS requis.');
-    $ice=coturnIceServers($config,[]);
+    $ice=coturnIceServers($config,[],$user);
     if (($ice['turnStatus']??'')!=='ready') reject(503,'Relais privé indisponible.');
     return $ice;
 }
@@ -159,11 +160,80 @@ function entryIceServers(array $config,string $configReal): array {
         return ['iceServers'=>$base,'turnStatus'=>'unavailable'];
     }
 }
+// RFC 6238, SHA-1, six digits, 30 s. 160-bit keys are provisioned only on the server.
+function otpForStep(string $key,int $step): string {
+    $counter=pack('NN',intdiv($step,4294967296),$step%4294967296);
+    $mac=hash_hmac('sha1',$counter,$key,true);
+    $offset=ord($mac[19])&15;
+    $value=unpack('N',substr($mac,$offset,4))[1]&0x7fffffff;
+    return sprintf('%06d',$value%1000000);
+}
+function mfaSettings(string $file): array {
+    if(!is_file($file)||is_link($file)||(fileperms($file)&0077)!==0||filesize($file)>4096)
+        reject(503,'Double authentification indisponible. Contactez l’administrateur.');
+    $settings=json_decode(file_get_contents($file),true,4,JSON_THROW_ON_ERROR);
+    $key=base64_decode($settings['key']??'',true);
+    if(!is_string($key)||strlen($key)!==20||!is_array($settings['recovery']??null))
+        reject(503,'Configuration du second facteur invalide.');
+    return [$key,$settings['recovery']];
+}
+// Called only after checking the first credential. BEGIN IMMEDIATE serializes
+// verification and consumption. A failed challenge commits only its throttle.
+function checkFactor(PDO $db,array $a,string $file,int $now,bool &$tx): void {
+    [$key,$codes]=mfaSettings($file);
+    $input=strtolower(str_replace([' ','-'],'',trim(field($a,'otp',64))));
+    if($input==='')reject(403,'Entrez un code de l’application ou un code de secours.');
+    $bucket=hash_hmac('sha256','otp-attempts',$key);
+    $limit=row($db,'SELECT n FROM attempts WHERE bucket=?',[$bucket]);
+    if($limit&&(int)$limit['n']>=6)reject(429,'Trop de codes incorrects. Réessayez dans dix minutes.');
+    $ok=false;
+    if(preg_match('/^[0-9]{6}$/D',$input)){
+        $counter=intdiv($now,30);
+        $id=hash_hmac('sha256','otp-counter',$key);
+        foreach([$counter,$counter-1,$counter+1] as $step){
+            if(!hash_equals(otpForStep($key,$step),$input))continue;
+            $ok=stmt($db,'INSERT INTO mfa_used(id,step) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET step=excluded.step WHERE excluded.step>mfa_used.step',[$id,$step])->rowCount()===1;
+            break;
+        }
+    }elseif(preg_match('/^[a-f0-9]{24}$/D',$input)){
+        $id=hash_hmac('sha256','backup:'.$input,$key);
+        if(in_array($id,$codes,true))$ok=stmt($db,'INSERT OR IGNORE INTO mfa_used VALUES(?,0)',[$id])->rowCount()===1;
+    }
+    if(!$ok){
+        stmt($db,'INSERT INTO attempts VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET n=n+1',[$bucket,$now+600]);
+        $db->exec('COMMIT'); $tx=false;
+        reject(403,'Code invalide ou déjà utilisé. Attendez le prochain code de l’application.');
+    }
+    stmt($db,'DELETE FROM attempts WHERE bucket=?',[$bucket]);
+}
+function issuePlanGrant(PDO $db,string $invite,string $file,int $now): string {
+    [$key]=mfaSettings($file);
+    $grant=secret();
+    stmt($db,'INSERT INTO plan_grants VALUES(?,?,?)',[hash_hmac('sha256',$grant,$key),$invite,$now+900]);
+    return $grant;
+}
+function authorizePlan(PDO $db,array $a,string $hash,string $file,int $now,bool &$tx): void {
+    $grant=field($a,'grant',64);
+    if($grant!==''){
+        [$key]=mfaSettings($file);
+        if(row($db,'SELECT id FROM plan_grants WHERE id=? AND invite=? AND expires>?',[hash_hmac('sha256',$grant,$key),$hash,$now]))return;
+    }
+    checkFactor($db,$a,$file,$now,$tx);
+}
+function revokeAll(PDO $db,int $now): void {
+    foreach($db->query('SELECT id FROM rooms')->fetchAll(PDO::FETCH_COLUMN) as $room)endRoom($db,$room,$now);
+    $db->exec('DELETE FROM scheduled_rooms; DELETE FROM scheduled_manual; DELETE FROM scheduled_access; DELETE FROM organizer_recovery;');
+}
+
+if(PHP_SAPI==='cli' && defined('VISIO_FUNCTIONS_ONLY'))return;
+$maintenance=PHP_SAPI==='cli' && ($argv[1]??'')==='--purge';
 $db=null; $tx=false;
 try {
+    if(!$maintenance){
     if (($_SERVER['REQUEST_METHOD']??'')!=='POST') reject(405,'Utilisez POST.');
     if (strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE']??'')[0]))!=='application/json') reject(415,'JSON requis.');
     if (isset($_SERVER['HTTP_SEC_FETCH_SITE']) && !in_array($_SERVER['HTTP_SEC_FETCH_SITE'],['same-origin','none'],true)) reject(403,'Origine refusée.');
+    }
     $path=getenv('DENDRILA_VISIO_CONFIG') ?: getenv('REDIRECT_DENDRILA_VISIO_CONFIG') ?: dirname(__DIR__).'/private/config.php';
     if (!is_file($path)) reject(503,'Service en cours de configuration.');
     $config=require $path;
@@ -183,11 +253,13 @@ try {
     }
     $origin=$_SERVER['HTTP_ORIGIN']??'';
     if ($origin!=='' && $origin!==($config['origin']??'')) reject(403,'Origine refusée.');
+    if(!$maintenance){
     $raw=file_get_contents('php://input',false,null,0,131073);
     if ($raw===false || strlen($raw)>131072) reject(413,'Requête trop volumineuse.');
     try { $a=json_decode($raw,true,32,JSON_THROW_ON_ERROR); } catch (JsonException) { reject(400,'JSON invalide.'); }
     if (!is_array($a)) reject(400,'Requête invalide.');
     $action=field($a,'action',24);
+    }elseif(!is_file($config['database'])){fwrite(STDOUT,"Aucune base à nettoyer.\n");exit;}
     umask(0077);
     $db=new PDO('sqlite:'.$config['database'],null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
     $db->exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;');
@@ -211,6 +283,8 @@ CREATE TABLE IF NOT EXISTS ended_sessions(auth TEXT PRIMARY KEY NOT NULL,expires
 CREATE INDEX IF NOT EXISTS ended_sessions_expires ON ended_sessions(expires);
 CREATE TABLE IF NOT EXISTS organizer_password(config_key TEXT PRIMARY KEY,hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS organizer_recovery(token TEXT PRIMARY KEY,config_key TEXT NOT NULL,expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS plan_grants(id TEXT PRIMARY KEY,invite TEXT NOT NULL REFERENCES scheduled_rooms(invite) ON DELETE CASCADE,expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mfa_used(id TEXT PRIMARY KEY,step INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NULL,n INTEGER NOT NULL);");
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
     $now=time();
@@ -222,6 +296,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
     stmt($db,'DELETE FROM scheduled_rooms WHERE expires<=?',[$now]);
     $db->exec('DELETE FROM scheduled_access WHERE invite NOT IN (SELECT invite FROM scheduled_rooms UNION SELECT invite FROM rooms)');
     $db->exec('DELETE FROM scheduled_manual WHERE invite NOT IN (SELECT invite FROM scheduled_rooms UNION SELECT invite FROM rooms)');
+    stmt($db,'DELETE FROM plan_grants WHERE expires<=?',[$now]);
     stmt($db,'DELETE FROM attempts WHERE until<=?',[$now]);
     stmt($db,'DELETE FROM organizer_recovery WHERE expires<=?',[$now]);
     // A deliberate change to the private config restores administrator control.
@@ -233,7 +308,13 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
     // Expiration must survive an invalid/expired poll or join that rolls back the action.
     $db->exec('COMMIT'); $tx=false;
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
-    if ($action==='requestRecovery') {
+    if($maintenance){$db->exec('COMMIT');$tx=false;fwrite(STDOUT,"Purge terminée.\n");exit;}
+    $factorFile=dirname($configReal).'/organizer-mfa.json';
+    $mfa=($config['mfa_required']??false)===true||($config['confidential_enabled']??false)===true
+        ||is_file($factorFile)||is_link($factorFile)||(bool)row($db,'SELECT id FROM mfa_used LIMIT 1');
+    if($action==='capabilities'){
+        $result=['mfa'=>$mfa,'privateEnabled'=>($config['confidential_enabled']??false)===true];
+    } elseif ($action==='requestRecovery') {
         $email=strtolower(trim(field($a,'email',254)));
         $result=['ok'=>true];
         // Generic response for all inputs; only the configured mailbox can receive a link.
@@ -250,13 +331,15 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $token=keyfield($a,'resetToken');$password=field($a,'password',72);
         if(strlen($password)<12||!preg_match('//u',$password)||str_contains($password,"\0"))reject(400,'Choisissez au moins 12 caractères (72 octets maximum).');
         if(!row($db,'SELECT token FROM organizer_recovery WHERE token=? AND config_key=? AND expires>?',[digest($token),$configKey,$now]))reject(400,'Lien de récupération invalide ou expiré.');
+        if($mfa)checkFactor($db,$a,$factorFile,$now,$tx);
+        revokeAll($db,$now);
         stmt($db,'INSERT INTO organizer_password(config_key,hash) VALUES(?,?) ON CONFLICT(config_key) DO UPDATE SET hash=excluded.hash',[$configKey,password_hash($password,PASSWORD_DEFAULT)]);
         stmt($db,'DELETE FROM organizer_recovery WHERE config_key=?',[$configKey]);
         // Reset the normal login throttle only for the browser that completed recovery.
         $bucket=hash_hmac('sha256',$_SERVER['REMOTE_ADDR']??'unknown',$config['rate_secret']);
         stmt($db,'DELETE FROM attempts WHERE bucket=?',[$bucket]);
         $result=['ok'=>true];
-    } elseif (in_array($action,['create','schedule'],true)) {
+    } elseif (in_array($action,['create','schedule','revokeAll'],true)) {
         // Count all creation attempts, committing before password verification.
         $bucket=hash_hmac('sha256',$_SERVER['REMOTE_ADDR']??'unknown',$config['rate_secret']);
         $lim=row($db,'SELECT n FROM attempts WHERE bucket=?',[$bucket]);
@@ -266,9 +349,16 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $password=field($a,'password',256);
         $identifier=trim(field($a,'identifier',254));
         if (!empty($config['organizer_identifier']) && !hash_equals(strtolower((string)$config['organizer_identifier']),strtolower($identifier))) reject(403,'Identifiant ou code organisateur incorrect.');
-        if (!password_verify($password,row($db,'SELECT hash FROM organizer_password WHERE config_key=?',[$configKey])['hash']??$config['password_hash'])) reject(403,'Code organisateur incorrect.');
-        $name=namefield($a);
+        $expected=row($db,'SELECT hash FROM organizer_password WHERE config_key=?',[$configKey])['hash']??$config['password_hash'];
+        if (!password_verify($password,$expected))reject(403,'Code organisateur incorrect.');
+        if($action!=='revokeAll')$name=namefield($a);
         $db->exec('BEGIN IMMEDIATE'); $tx=true;
+        if(!hash_equals($expected,row($db,'SELECT hash FROM organizer_password WHERE config_key=?',[$configKey])['hash']??$config['password_hash']))reject(403,'Identifiants modifiés.');
+        if($mfa)checkFactor($db,$a,$factorFile,$now,$tx);
+        if($action==='revokeAll'){
+            revokeAll($db,$now);
+            $db->exec('COMMIT');$tx=false;respond(200,['ok'=>true]);
+        }
         if ((int)$db->query('SELECT COUNT(*) FROM rooms')->fetchColumn()>=100) reject(503,'Capacité de salons atteinte.');
         $recording=$a['recording']??false;
         if (!is_bool($recording)) reject(400,'Autorisation invalide.');
@@ -303,6 +393,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
                 $invitations[]=['email'=>$email,'sent'=>false];
             }
             $result=['invite'=>$invite,'hostKey'=>$hostKey,'starts'=>$starts,'title'=>$title,'invitations'=>$invitations,'confidential'=>$confidential];
+            if($mfa)$result['grant']=issuePlanGrant($db,digest($invite),$factorFile,$now);
         } else {
         $room=bin2hex(random_bytes(16)); $invite=secret(); $expires=$now+14400;
         stmt($db,'INSERT INTO rooms(id,invite,expires) VALUES(?,?,?)',[$room,digest($invite),$expires]);
@@ -310,13 +401,20 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         if ($recording) stmt($db,'INSERT INTO recording_rooms VALUES(?)',[$room]);
         $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires,'iceServers'=>$config['ice_servers']??[]];
         }
-    } elseif (in_array($action,['inviteList','notify','manualLink'],true)) {
+    } elseif (in_array($action,['inviteList','notify','manualLink','cancelPlan'],true)) {
         $invite=keyfield($a,'invite');$hostKey=keyfield($a,'hostKey');$hash=digest($invite);
         $planned=row($db,'SELECT * FROM scheduled_rooms WHERE invite=? AND host_key=?',[$hash,digest($hostKey)]);
         if(!$planned) reject(404,'Invitation organisateur invalide ou réunion déjà ouverte.');
+        if($mfa)authorizePlan($db,$a,$hash,$factorFile,$now,$tx);
+        if($action==='cancelPlan'){
+            foreach(['scheduled_manual','scheduled_access','scheduled_rooms'] as $table)
+                stmt($db,"DELETE FROM $table WHERE invite=?",[$hash]);
+            $db->exec('COMMIT');$tx=false;respond(200,['ok'=>true]);
+        }
         if(row($db,'SELECT invite FROM confidential_plans WHERE invite=?',[$hash]) && $action!=='inviteList') reject(403,'Notifications désactivées en mode expérimental.');
         $recipients=stmt($db,'SELECT email,sent FROM scheduled_recipients WHERE invite=? ORDER BY email',[$hash])->fetchAll(PDO::FETCH_ASSOC);
         $result=['invitations'=>array_map(static fn($r)=>['email'=>$r['email'],'sent'=>(int)$r['sent']===1],$recipients)];
+        if($mfa&&$action==='inviteList')$result['grant']=issuePlanGrant($db,$hash,$factorFile,$now);
         if($action==='manualLink'){
             $email=field($a,'email',254);
             $recipient=row($db,'SELECT code FROM scheduled_recipients WHERE invite=? AND email=?',[$hash,$email]);
@@ -359,6 +457,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
             if(($a['confidential']??false)!==true)reject(409,'Ouvrez le lien privé avec un navigateur compatible.');
             $secureIce=confidentialIce($config);
         }
+        if($mfa)authorizePlan($db,$a,digest($invite),$factorFile,$now,$tx);
         if ($now<(int)$planned['starts']-900) reject(409,'Vous pourrez ouvrir le salon 15 minutes avant la réunion.');
         if ((int)$db->query('SELECT COUNT(*) FROM rooms')->fetchColumn()>=100) reject(503,'Capacité de salons atteinte.');
         $room=bin2hex(random_bytes(16)); $expires=$now+14400;
@@ -438,6 +537,17 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
                 if(!$admitted)$signals=[];
             }
             $result=['peers'=>$peers,'signals'=>$signals,'hands'=>$admitted?handQueue($db,$room):[],'expires'=>(int)$p['expires'],'waiting'=>$waiting,'admitted'=>$admitted];
+            if($secure&&$admitted&&!(int)$p['host']&&($a['needRelay']??false)===true){
+                $result+=confidentialIce($config,$p['expires'].':'.substr(hash_hmac('sha256',$id,$config['rate_secret']),0,32));
+            }
+        } elseif ($action==='renewPrivate') {
+            if(!$secure||!(int)$p['host'])reject(403,'Action réservée à l’organisateur du salon privé.');
+            if(!hash_equals(row($db,'SELECT invite FROM rooms WHERE id=?',[$room])['invite'],digest(keyfield($a,'invite'))))reject(409,'Lien déjà remplacé.');
+            $invite=secret();
+            stmt($db,'DELETE FROM peers WHERE room=? AND host=0',[$room]);
+            stmt($db,'UPDATE rooms SET invite=? WHERE id=?',[digest($invite),$room]);
+            stmt($db,'UPDATE confidential_rooms SET claimed=0 WHERE room=?',[$room]);
+            $result=['invite'=>$invite];
         } elseif ($action==='admit') {
             if(!$secure||!(int)$p['host'])reject(403,'Action réservée à l’organisateur du salon privé.');
             $guest=keyfield($a,'peer',32);
@@ -535,7 +645,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         }
         $result=['invitations'=>array_map(static fn($r)=>['email'=>$r['email'],'sent'=>(int)$r['sent']===1],stmt($db,'SELECT email,sent FROM scheduled_recipients WHERE invite=? ORDER BY email',[$hash])->fetchAll(PDO::FETCH_ASSOC))];
     }
-    if (in_array($action,['create','start','join'],true)) $result=array_replace($result,$result['confidential']?$secureIce:entryIceServers($config,$configReal));
+    if (in_array($action,['create','start','join'],true)) $result=array_replace($result,$result['confidential']?($action==='join'?['iceServers'=>[],'turnStatus'=>'waiting']:$secureIce):entryIceServers($config,$configReal));
     if (in_array($action,['create','start','join','poll'],true)) $result['maxParticipants']=$result['confidential']?2:$capacity;
     respond(200,$result);
 } catch (ApiError $e) {

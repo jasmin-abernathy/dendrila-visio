@@ -16,6 +16,19 @@ with tempfile.TemporaryDirectory() as d:
         value=subprocess.check_output(['php','-r','echo var_export(json_decode($argv[1],true),true);',json.dumps(cfg)],text=True)
         (p/'config.php').write_text('<?php return '+value+';')
     configure()
+    key=b'12345678901234567890'
+    codes=[f'{i:024x}' for i in range(1,11)]
+    factor=p/'organizer-mfa.json'
+    def install_factor():
+        factor.write_text(json.dumps({'key':base64.b64encode(key).decode(),'recovery':[hmac.new(key,('backup:'+c).encode(),hashlib.sha256).hexdigest() for c in codes]}))
+        factor.chmod(0o600)
+    def totp():
+        counter=int(time.time())//30
+        mac=hmac.new(key,counter.to_bytes(8,'big'),hashlib.sha1).digest()
+        at=mac[-1]&15
+        return f'{(int.from_bytes(mac[at:at+4],"big")&0x7fffffff)%1000000:06d}'
+    def clear_limits():
+        with sqlite3.connect(p/'db.sqlite') as db:db.execute('DELETE FROM attempts')
     server=subprocess.Popen(['php','-S',f'127.0.0.1:{port}','-t',str(ROOT/'public'),str(ROOT/'tests/router.php')],env=dict(os.environ,DENDRILA_VISIO_CONFIG=str(p/'config.php')),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def call(action,status=200,token=None,**fields):
         headers={'Content-Type':'application/json','Origin':origin}
@@ -34,8 +47,15 @@ with tempfile.TemporaryDirectory() as d:
         fields=dict(name='Host',password=password,confidential=True)
         call('create',503,**fields)
         cfg['confidential_enabled']=True;configure()
-        call('create',400,**fields,recording=True)
-        host=call('create',**fields)
+        call('create',503,**fields)
+        install_factor()
+        assert call('capabilities')['mfa']
+        call('create',403,**fields)
+        call('create',400,**fields,recording=True,otp=codes[0])
+        otp=totp()
+        host=call('create',**fields,otp=otp)
+        call('create',403,**fields,otp=otp)
+        clear_limits()
         assert host['confidential'] and host['maxParticipants']==2 and not host['recording']
         assert host['turnStatus']=='ready' and len(host['iceServers'])==1
         ice=host['iceServers'][0]
@@ -45,6 +65,8 @@ with tempfile.TemporaryDirectory() as d:
         call('join',409,invite=host['invite'],name='Guest')
         guest=call('join',invite=host['invite'],name='Guest',confidential=True)
         ht,gt=host['token'],guest['token']
+        assert guest['iceServers']==[] and guest['turnStatus']=='waiting'
+        assert 'iceServers' not in call('poll',token=gt,needRelay=True)
         assert guest['confidential'] and guest['maxParticipants']==2
         g=call('poll',token=gt);h=call('poll',token=ht)
         assert not g['admitted'] and len(g['peers'])==1 and not g['signals']
@@ -57,23 +79,66 @@ with tempfile.TemporaryDirectory() as d:
         assert len(call('poll',token=gt)['peers'])==2 and call('poll',token=gt)['admitted']
         call('record',403,token=gt,active=True)
         call('record',403,token=ht,active=True)
-        call('leave',token=gt)
+        relay=call('poll',token=gt,needRelay=True)
+        assert relay['turnStatus']=='ready' and len(relay['iceServers'])==1
+        call('renewPrivate',403,token=gt,invite=host['invite'])
+        new=call('renewPrivate',token=ht,invite=host['invite'])
+        call('poll',401,token=gt)
+        call('lobby',404,invite=host['invite'])
+        call('renewPrivate',409,token=ht,invite=host['invite'])
+        host['invite']=new['invite']
+        guest=call('join',invite=new['invite'],name='New guest',confidential=True)
+        assert not call('poll',token=guest['token'])['admitted']
+        call('leave',token=guest['token'])
         call('join',409,invite=host['invite'],name='Other',confidential=True)
         call('close',token=ht)
         # Planned room: manual sharing only, neutral title and explicit private flag.
-        plan=dict(**fields,starts=int(time.time())+60,title='secret topic')
+        plan=dict(**fields,otp=codes[1],starts=int(time.time())+60,title='secret topic')
         call('schedule',400,**plan,participants=['person@example.invalid'])
         scheduled=call('schedule',**plan)
         assert scheduled['confidential'] and scheduled['title']=='Réunion privée' and not scheduled['invitations']
-        call('notify',403,invite=scheduled['invite'],hostKey=scheduled['hostKey'])
-        call('start',409,name='Host',invite=scheduled['invite'],hostKey=scheduled['hostKey'])
-        host=call('start',name='Host',confidential=True,invite=scheduled['invite'],hostKey=scheduled['hostKey'])
+        call('notify',403,invite=scheduled['invite'],hostKey=scheduled['hostKey'],grant=scheduled['grant'])
+        call('start',403,name='Host',confidential=True,invite=scheduled['invite'],hostKey=scheduled['hostKey'])
+        call('start',403,name='Host',confidential=True,invite=scheduled['invite'],hostKey=scheduled['hostKey'],otp=codes[1])
+        call('start',409,name='Host',grant=scheduled['grant'],invite=scheduled['invite'],hostKey=scheduled['hostKey'])
+        host=call('start',name='Host',confidential=True,grant=scheduled['grant'],invite=scheduled['invite'],hostKey=scheduled['hostKey'])
         cfg['confidential_enabled']=False;configure()
         call('poll',401,token=host['token'])
         call('close',token=host['token'])
+        clear_limits()
+        plan.update(confidential=False,otp=codes[2])
+        first=call('schedule',**plan)
+        plan['otp']=codes[3]
+        second=call('schedule',**plan)
+        call('cancelPlan',403,invite=first['invite'],hostKey=first['hostKey'],grant=second['grant'])
+        call('cancelPlan',invite=first['invite'],hostKey=first['hostKey'],grant=first['grant'])
+        call('lobby',404,invite=first['invite'])
+        auth=dict(password=password,name='Host')
+        active=call('create',**auth,otp=codes[4])
+        call('revokeAll',403,password=password)
+        call('revokeAll',password=password,otp=codes[5])
+        call('poll',401,token=active['token'])
+        call('lobby',404,invite=second['invite'])
         with sqlite3.connect(p/'db.sqlite') as db:
+            reset='d'*64
+            config_key=hashlib.sha256(('\n'+digest).encode()).hexdigest()
+            db.execute('INSERT INTO organizer_recovery VALUES(?,?,?)',(hashlib.sha256(reset.encode()).hexdigest(),config_key,int(time.time())+600))
+        call('resetPassword',403,resetToken=reset,password='test-password-changed')
+        call('resetPassword',403,resetToken=reset,password='test-password-changed',otp=codes[5])
+        call('resetPassword',resetToken=reset,password='test-password-changed',otp=codes[6])
+        call('resetPassword',400,resetToken=reset,password='test-password-changed',otp=codes[7])
+        active=call('create',password='test-password-changed',name='Host',otp=codes[7])
+        with sqlite3.connect(p/'db.sqlite') as db:db.execute('UPDATE rooms SET expires=0')
+        subprocess.run(['php',str(ROOT/'public/api.php'),'--purge'],env=dict(os.environ,DENDRILA_VISIO_CONFIG=str(p/'config.php')),check=True)
+        with sqlite3.connect(p/'db.sqlite') as db:
+            assert db.execute('SELECT count(*) FROM rooms').fetchone()[0]==0
+            assert db.execute('SELECT count(*) FROM mfa_used').fetchone()[0]>=7
             for table in ['confidential_rooms','confidential_plans','confidential_admitted']:
                 assert db.execute('SELECT count(*) FROM '+table).fetchone()[0]==0
+        clear_limits()
+        for i in range(6):call('create',403,password='test-password-changed',name='Host',otp='bad')
+        call('create',429,password='test-password-changed',name='Host',otp=codes[8])
+        print('MFA, replay, plan isolation, cancellation, rotation, account recovery, emergency revoke, CLI purge, throttle OK')
         print('Private API: opt-in, no fallback, TURN REST, admission, one-use join, recording denial, planned privacy, disable and cascade OK')
     finally:
         server.terminate();server.wait(timeout=5)
