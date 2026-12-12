@@ -48,6 +48,11 @@ try{
     }
   }
   await host.goto(origin,{waitUntil:'domcontentloaded'});await dimensions(host,'lobby');
+  assert.deepEqual(await host.evaluate(()=>api('capabilities',{},null)),{mfa:false,privateEnabled:false});
+  assert(await host.locator('#confidential').isDisabled());
+  assert(await host.locator('#privateUnavailable').isVisible());
+  assert(await host.locator('#otp').isHidden());
+  assert.match(await host.locator('.notice').textContent(),/audit indépendant/);
   await host.locator('#deviceTest summary').click();
   await host.locator('#testCam').click();
   await host.locator('#testMic').click();

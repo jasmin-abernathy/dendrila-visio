@@ -140,6 +140,12 @@ with tempfile.TemporaryDirectory() as d:
         first=call('schedule',**plan)
         plan['otp']=codes[3]
         second=call('schedule',**plan)
+        proof=dict(invite=second['invite'],hostKey=second['hostKey'],grant=second['grant'])
+        assert 'grant' not in call('inviteList',**proof)
+        with sqlite3.connect(p/'db.sqlite') as db:
+            db.execute('UPDATE plan_grants SET expires=0 WHERE invite=?',(hashlib.sha256(second['invite'].encode()).hexdigest(),))
+        call('inviteList',403,**proof)
+        assert call('inviteList',invite=second['invite'],hostKey=second['hostKey'],otp=codes[9])['grant']
         call('cancelPlan',403,invite=first['invite'],hostKey=first['hostKey'],grant=second['grant'])
         call('cancelPlan',invite=first['invite'],hostKey=first['hostKey'],grant=first['grant'])
         call('lobby',404,invite=first['invite'])

@@ -1293,8 +1293,15 @@ function syncLocal(){
   $('localState').textContent=[audio?'Micro activé':'Micro coupé',screen?(videoMode==='audio'?'Partage en pause':'Écran partagé'):camera?(videoMode==='all'?'Caméra activée':'Caméra en aperçu'):'Caméra coupée'].join(' · ');
   for(const p of peers.values())p.queue=p.queue.then(()=>attachTracks(p)).catch(()=>{p.tile.state.textContent='Média indisponible.';});
 }
+// A browser permission prompt can outlive a revocation and a new admission.
+function captureStillAllowed(session,peer){
+  return current===session&&privateReady()&&(!session.confidential||
+    Boolean(peer&&peers.get(peer.id)===peer&&peer.verified&&!peer.closed));
+}
 async function media(kind,button){
-  if(!current||!privateReady())return;const session=current;mediaError('');button.disabled=true;
+  if(!current||!privateReady())return;
+  const session=current,peer=session.confidential?peers.values().next().value:null;
+  mediaError('');button.disabled=true;
   try{
     const old=kind==='audio'?audio:camera;
     if(old){old.stop();if(kind==='audio')audio=null;else camera=null;}
@@ -1302,7 +1309,7 @@ async function media(kind,button){
       if(!navigator.mediaDevices?.getUserMedia)throw Error('Accès au média indisponible.');
       if(kind==='audio')prepareAudioContext();
       const stream=await navigator.mediaDevices.getUserMedia(captureConstraints(kind));
-      const t=kind==='audio'?stream.getAudioTracks()[0]:stream.getVideoTracks()[0];if(current!==session||!privateReady()){stream.getTracks().forEach(x=>x.stop());return;}
+      const t=kind==='audio'?stream.getAudioTracks()[0]:stream.getVideoTracks()[0];if(!captureStillAllowed(session,peer)){stream.getTracks().forEach(x=>x.stop());return;}
       if(!t||t.readyState!=='live'){stream.getTracks().forEach(x=>x.stop());throw new DOMException('No live track','NotFoundError');}
       if(kind==='audio'){audio=t;startMicMeter();}else camera=t;
       t.onended=()=>{if(kind==='audio'&&audio===t)audio=null;if(kind==='video'&&camera===t)camera=null;syncLocal();};
@@ -1311,7 +1318,9 @@ async function media(kind,button){
 }
 $('mic').onclick=()=>{resumeRemoteMedia();void media('audio',$('mic'));};$('cam').onclick=()=>{resumeRemoteMedia();void media('video',$('cam'));};
 $('screen').onclick=async()=>{
-  if(!current||!privateReady())return;const session=current;mediaError('');
+  if(!current||!privateReady())return;
+  const session=current,peer=session.confidential?peers.values().next().value:null;
+  mediaError('');
   if(!screen&&videoMode==='audio'){mediaError('Sélectionnez « Audio et partage d’écran » pour partager votre écran.');return;}
   $('screen').disabled=true;
   try{
@@ -1319,7 +1328,7 @@ $('screen').onclick=async()=>{
     else{
       if(!navigator.mediaDevices?.getDisplayMedia)throw Error('Partage d’écran non pris en charge par ce navigateur.');
       const s=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:15,max:30}},audio:false});
-      if(current!==session||!privateReady()){s.getTracks().forEach(x=>x.stop());return;}
+      if(!captureStillAllowed(session,peer)){s.getTracks().forEach(x=>x.stop());return;}
       const t=s.getVideoTracks()[0];if(!t||t.readyState!=='live'){s.getTracks().forEach(x=>x.stop());throw new DOMException('No live track','NotFoundError');}
       screen=t;t.onended=()=>{if(screen===t){screen=null;syncLocal();}};
     }syncLocal();

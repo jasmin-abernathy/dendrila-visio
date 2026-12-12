@@ -20,3 +20,20 @@ assert.notEqual(left,await ctx.fingerprintCode(a,'ef'.repeat(32),'room'));
 assert.notEqual(left,await ctx.fingerprintCode(a,b,'different room'));
 await assert.rejects(()=>ctx.fingerprintCode(a,a,'room'));
 console.log('Private verification: fingerprint parsing, full SHA-256 comparison, symmetry, room binding and substitution rejection OK');
+
+const gates=source.slice(source.indexOf('function privateReady('),source.indexOf('function privateControls('))
+  +source.slice(source.indexOf('function captureStillAllowed('),source.indexOf('async function media('));
+const session={confidential:true},peer={id:'first',verified:true,closed:false};
+const peers=new Map([[peer.id,peer]]);
+const media=vm.createContext({current:session,peers});
+vm.runInContext(gates,media);
+assert(media.captureStillAllowed(session,peer));
+peers.clear();
+assert(!media.captureStillAllowed(session,peer));
+peers.set('second',{id:'second',verified:true,closed:false});
+assert(!media.captureStillAllowed(session,peer));
+assert(media.captureStillAllowed(session,peers.get('second')));
+media.current={confidential:false};
+assert(!media.captureStillAllowed(session,peer));
+assert(media.captureStillAllowed(media.current,null));
+console.log('Late device permission after private participant replacement is discarded.');

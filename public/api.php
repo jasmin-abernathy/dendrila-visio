@@ -217,13 +217,15 @@ function issuePlanGrant(PDO $db,string $invite,string $file,int $now): string {
     stmt($db,'INSERT INTO plan_grants VALUES(?,?,?)',[hash_hmac('sha256',$grant,$key),$invite,$now+900]);
     return $grant;
 }
-function authorizePlan(PDO $db,array $a,string $hash,string $file,int $now,bool &$tx): void {
+// Only fresh second-factor authentication may start a new 15-minute window.
+function authorizePlan(PDO $db,array $a,string $hash,string $file,int $now,bool &$tx): bool {
     $grant=field($a,'grant',64);
     if($grant!==''){
         [$key]=mfaSettings($file);
-        if(row($db,'SELECT id FROM plan_grants WHERE id=? AND invite=? AND expires>?',[hash_hmac('sha256',$grant,$key),$hash,$now]))return;
+        if(row($db,'SELECT id FROM plan_grants WHERE id=? AND invite=? AND expires>?',[hash_hmac('sha256',$grant,$key),$hash,$now]))return false;
     }
     checkFactor($db,$a,$file,$now,$tx);
+    return true;
 }
 function revokeAll(PDO $db,int $now): void {
     foreach($db->query('SELECT id FROM rooms')->fetchAll(PDO::FETCH_COLUMN) as $room)endRoom($db,$room,$now);
@@ -443,7 +445,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         $invite=keyfield($a,'invite');$hostKey=keyfield($a,'hostKey');$hash=digest($invite);
         $planned=row($db,'SELECT * FROM scheduled_rooms WHERE invite=? AND host_key=?',[$hash,digest($hostKey)]);
         if(!$planned) reject(404,'Invitation organisateur invalide ou réunion déjà ouverte.');
-        if($mfa)authorizePlan($db,$a,$hash,$factorFile,$now,$tx);
+        $freshFactor=$mfa&&authorizePlan($db,$a,$hash,$factorFile,$now,$tx);
         if($action==='cancelPlan'){
             foreach(['scheduled_manual','scheduled_access','scheduled_rooms'] as $table)
                 stmt($db,"DELETE FROM $table WHERE invite=?",[$hash]);
@@ -452,7 +454,7 @@ CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NU
         if(row($db,'SELECT invite FROM confidential_plans WHERE invite=?',[$hash]) && $action!=='inviteList') reject(403,'Notifications désactivées en mode expérimental.');
         $recipients=stmt($db,'SELECT email,sent FROM scheduled_recipients WHERE invite=? ORDER BY email',[$hash])->fetchAll(PDO::FETCH_ASSOC);
         $result=['invitations'=>array_map(static fn($r)=>['email'=>$r['email'],'sent'=>(int)$r['sent']===1],$recipients)];
-        if($mfa&&$action==='inviteList')$result['grant']=issuePlanGrant($db,$hash,$factorFile,$now);
+        if($freshFactor&&$action==='inviteList')$result['grant']=issuePlanGrant($db,$hash,$factorFile,$now);
         if($action==='manualLink'){
             $email=field($a,'email',254);
             $recipient=row($db,'SELECT code FROM scheduled_recipients WHERE invite=? AND email=?',[$hash,$email]);
