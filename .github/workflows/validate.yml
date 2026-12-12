@@ -36,6 +36,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser.mjs
       - name: Private mode isolated Coturn integration
+        if: success() || failure()
         run: |
           sudo apt-get update
           sudo apt-get install -y coturn
