@@ -30,9 +30,17 @@ try{
   for(let attempt=0;attempt<50;attempt++){try{if((await fetch('http://127.0.0.1:'+port)).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
   browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required','--no-proxy-server']});
   const contexts=await Promise.all([1,2].map(()=>browser.newContext({ignoreHTTPSErrors:true,permissions:['camera','microphone']})));
-  const [host,guest]=await Promise.all(contexts.map(c=>c.newPage()));
+  let [host,guest]=await Promise.all(contexts.map(c=>c.newPage()));
   const errors=[];for(const p of [host,guest])p.on('pageerror',e=>errors.push(String(e)));
-  const show=(p,id)=>p.locator(id).waitFor({state:'visible',timeout:30000});
+  const show=async(p,id)=>{
+    try{await p.locator(id).waitFor({state:'visible',timeout:30000});}
+    catch(e){
+      console.error('Private browser diagnostic',await p.evaluate(()=>({
+        status:document.getElementById('privateStatus').textContent,connection:document.getElementById('connection').textContent,
+        error:document.getElementById('error').textContent,peers:[...peers.values()].map(p=>({connection:p.pc.connectionState,ice:p.pc.iceConnectionState,signaling:p.pc.signalingState,closed:p.closed,hasLocal:!!p.localFingerprint,hasRemote:!!p.remoteFingerprint,hasCode:!!p.verificationCode}))
+      })));throw e;
+    }
+  };
   await host.goto(origin);await host.locator('#name').fill('Host');await host.locator('#password').fill(pwd);
   await host.locator('#confidential').check();assert(await host.locator('#allowRecording').isDisabled());
   await host.locator('#enter').click();await show(host,'#privatePanel');
@@ -55,8 +63,15 @@ try{
   await guest.waitForFunction(()=>document.querySelector('.peerTile video')?.videoWidth>0,{},{timeout:25000});
   await host.locator('#message').fill('test only');await host.locator('#send').click();
   await guest.getByText('Host : test only').waitFor();
+  console.log('Private browser positive scenario OK: real relay-only path, verified certificates, blocked media before verification, working video and chat.');
   // Test a second room where a mismatched fingerprint blocks the connection.
   host.once('dialog',d=>d.accept());await host.locator('#leave').click();await show(guest,'#lobby');
+  await Promise.all(contexts.map(c=>c.close()));
+  // New isolated contexts exercise an independent session and identity, not the
+  // previous page's transport teardown.
+  const fresh=await Promise.all([1,2].map(()=>browser.newContext({ignoreHTTPSErrors:true,permissions:['camera','microphone']})));
+  [host,guest]=await Promise.all(fresh.map(c=>c.newPage()));for(const p of [host,guest])p.on('pageerror',e=>errors.push(String(e)));
+  await host.goto(origin);
   await host.locator('#name').fill('Host');await host.locator('#password').fill(pwd);await host.locator('#confidential').check();await host.locator('#enter').click();await show(host,'#privatePanel');
   await guest.goto(host.url());await guest.locator('#name').fill('Guest');await guest.locator('#enter').click();await show(host,'#admitPrivate');await host.locator('#admitPrivate').click();
   await show(host,'#privateVerify');await host.locator('#privateCompare').fill('0'.repeat(64));await host.locator('#verifyPrivate').click();
