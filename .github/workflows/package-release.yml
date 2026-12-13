@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   package:
-    if: github.repository == 'jasmin-abernathy/dendrila-visio'
+    if: github.repository == 'jasmin-abernathy/dendrila-visio' && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     outputs:

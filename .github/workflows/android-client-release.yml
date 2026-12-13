@@ -1,0 +1,106 @@
+name: Android — test APK publication
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/src/**'
+      - 'android/tests/**'
+      - 'android/build.sh'
+      - '.github/workflows/android-client-release.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dendrila-android-publication
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'jasmin-abernathy/dendrila-visio' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Ensure SDK availability
+        run: |
+          if [[ ! -d "$ANDROID_HOME/platforms/android-35" || ! -d "$ANDROID_HOME/build-tools/35.0.0" ]]; then
+            sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Recover the original validated test build for first publication
+        if: github.run_number == 1
+        uses: actions/download-artifact@v4
+        with:
+          name: Dendrila-Visio-0.1.0-test
+          path: original
+          github-token: ${{ github.token }}
+          run-id: '49106133340'
+      - name: Verify and package original test build
+        if: github.run_number == 1
+        run: |
+          set -euo pipefail
+          mkdir -p android/out
+          cp original/Dendrila-Visio-0.1.0-test.apk android/out/dendrila-visio.apk
+          cd android/out
+          echo '19873a20528fc419cadb15fec44556686a26e92132f37e92a023f0c0e728d497  dendrila-visio.apk' > android-SHA256SUMS.txt
+          sha256sum -c android-SHA256SUMS.txt
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs dendrila-visio.apk | tee signature.txt
+          grep -Fq 'Signer #1 certificate SHA-256 digest: 1350444f17940afdf5da1604668d3be703302483bdcbf74ce1fca25049b7c72d' signature.txt
+          jq -n --arg version '0.1.0' --arg sha '19873a20528fc419cadb15fec44556686a26e92132f37e92a023f0c0e728d497' --arg cert '1350444f17940afdf5da1604668d3be703302483bdcbf74ce1fca25049b7c72d' --arg source '5bf86024256f86354b80c1258b9d98a61b146d45' --argjson bytes "$(wc -c < dendrila-visio.apk)" '{version:$version,versionCode:1,applicationId:"org.lepotager.dendrila.visio",sha256:$sha,certificateSha256:$cert,bytes:$bytes,sourceCommit:$source,testSigning:true}' > android-release.json
+      - name: Test, build and verify new test APK
+        if: github.run_number != 1
+        run: |
+          set -euo pipefail
+          BASE=$(python3 -c 'import xml.etree.ElementTree as E;print(E.parse("android/src/main/AndroidManifest.xml").getroot().get("{http://schemas.android.com/apk/res/android}versionName"))')
+          [[ "$BASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          export DENDRILA_VERSION_NAME="$BASE-build.$GITHUB_RUN_NUMBER"
+          export DENDRILA_VERSION_CODE="$((100+GITHUB_RUN_NUMBER))"
+          bash android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dendrila-android-test-distribution
+          path: |
+            android/out/dendrila-visio.apk
+            android/out/android-release.json
+            android/out/android-SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dendrila-android-test-distribution
+          path: dist
+      - name: Publish immutable Android pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c android-SHA256SUMS.txt
+          VERSION=$(jq -er .version android-release.json)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-build\.[1-9][0-9]*)?$ ]]
+          TAG="android-v$VERSION"
+          TARGET="$GITHUB_SHA"
+          if [[ "$GITHUB_RUN_NUMBER" == 1 ]]; then
+            TAG="android-v0.1.0-test"
+            TARGET="5bf86024256f86354b80c1258b9d98a61b146d45"
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release tag already exists; refusing to overwrite. Start a new compilation for a new build number."
+            exit 1
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title "Dendrila Visio Android $VERSION — test" --draft --prerelease --latest=false --notes "APK Android 8+ de test, signée avec une clé temporaire. Coffre local multi-instance. Version alpha : essais sur appareil à poursuivre. Une nouvelle compilation peut nécessiter une désinstallation préalable, qui efface les profils locaux. Pas de clé de signature permanente." dendrila-visio.apk android-release.json android-SHA256SUMS.txt
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[]|.name' | sort > names.txt
+          printf '%s\n' android-SHA256SUMS.txt android-release.json dendrila-visio.apk | sort | diff - names.txt
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
