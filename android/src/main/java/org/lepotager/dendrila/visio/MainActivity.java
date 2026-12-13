@@ -40,7 +40,7 @@ public final class MainActivity extends Activity {
     private WebView web;
     private PermissionRequest pendingPermission;
     private long backgroundAt;
-    private boolean busy;
+    private boolean busy, pairing;
     private BlobDownload download;
     private AlertDialog activeDialog;
 
@@ -125,6 +125,7 @@ public final class MainActivity extends Activity {
             card.addView(text(p.optString("label"),19,INK,true));
             TextView url=text(p.optString("base"),13,MUTED,false);url.setTextIsSelectable(true);add(card,url,4);
             if(!p.optString("nick").isEmpty())add(card,text(p.optString("nick"),14,MUTED,false),5);
+            if(!p.optString("deviceToken").isEmpty())add(card,text("Appareil associé",14,GREEN,true),5);
             add(card,button("Ouvrir l’instance",true,()->open(p,p.optString("base"))),14);
             LinearLayout actions=new LinearLayout(this);actions.setOrientation(LinearLayout.HORIZONTAL);
             Button edit=button("Modifier",false,()->edit(index));Button remove=button("Supprimer",false,()->new AlertDialog.Builder(this).setTitle("Supprimer ce profil ?").setMessage("Les accès enregistrés uniquement sur ce téléphone seront effacés.").setNegativeButton("Annuler",null).setPositiveButton("Supprimer",(d,w)->{JSONArray a=new JSONArray();for(int j=0;j<profiles.length();j++)if(j!=index)a.put(profiles.optJSONObject(j));if(save(a))showProfiles();}).show());
@@ -138,27 +139,77 @@ public final class MainActivity extends Activity {
     }
     private void edit(int index){
         JSONObject p=index<0?new JSONObject():profiles.optJSONObject(index);
-        page(index<0?"Ajouter une instance":"Modifier l’instance","Les accès organisateur sont facultatifs. Le nom sert à vous reconnaître dans la liste, pas à vous connecter.");
+        page(index<0?"Ajouter une instance":"Modifier l’instance","Associez l’application avec un code temporaire généré sur le site, ou utilisez les accès organisateur classiques.");
+        final LinearLayout editor=root;
         EditText label=field(content,"Nom de l’instance","Mon association",p.optString("label"),plain());
         EditText url=field(content,"Adresse HTTPS","https://visio.exemple.fr/",p.optString("base"),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         EditText nick=field(content,"Prénom ou pseudonyme","Votre nom dans la réunion",p.optString("nick"),plain());
-        EditText user=field(content,"Identifiant organisateur (facultatif)","adresse@exemple.fr",p.optString("user"),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        EditText pass=field(content,"Code organisateur (facultatif)","Code de cette instance",p.optString("pass"),secret());
+        boolean wasPaired=p.optString("deviceToken").matches("[a-f0-9]{64}");
+        if(wasPaired)add(content,text("Cette instance est déjà associée. Un nouveau code remplacera l’autorisation locale.",14,GREEN,true),12);
+        EditText pairCode=field(content,"Code de synchronisation","XXXX-XXXX-XXXX-XXXX","",secret());
+        EditText deviceName=field(content,"Nom de cet appareil","Android","Android",plain());
         TextView error=text("",14,0xffa52d2d,false);add(content,error,12);
         TextView diagnostic=text("",14,MUTED,false);add(content,diagnostic,6);
+        Button associate=button("Associer et enregistrer",true,()->{});
+        associate.setOnClickListener(v->{
+            if(pairing)return;
+            final JSONObject item;final String code,device;
+            try{
+                String base=InstanceUrl.normalize(url.getText().toString()),n=label.getText().toString().trim();
+                if(n.isEmpty())throw new IllegalArgumentException("Donnez un nom à l’instance.");
+                code=pairCode.getText().toString();device=deviceName.getText().toString().trim();
+                if(!code.trim().replace("-","").replace(" ","").matches("(?i)[a-f0-9]{16}"))throw new IllegalArgumentException("Saisissez le code de synchronisation à 16 caractères.");
+                if(device.isEmpty()||device.getBytes(StandardCharsets.UTF_8).length>80)throw new IllegalArgumentException("Choisissez un nom d’appareil court.");
+                item=new JSONObject().put("label",n).put("base",base).put("nick",nick.getText().toString().trim()).put("user","").put("pass","");
+            }catch(Exception e){error.setText(e instanceof IllegalArgumentException?e.getMessage():"Champs non valides.");return;}
+            pairing=true;associate.setEnabled(false);error.setText("");diagnostic.setText("Association HTTPS en cours…");
+            new Thread(()->{
+                JSONObject result=null;String failure="";
+                try{result=PairingClient.redeem(item.optString("base"),code,device);}
+                catch(IllegalArgumentException e){failure=e.getMessage();}
+                catch(Exception e){failure="Connexion HTTPS impossible. Vérifiez le réseau et l’adresse.";}
+                final JSONObject received=result;final String message=failure;
+                runOnUiThread(()->{
+                    pairing=false;
+                    if(isDestroyed()||key==null||root!=editor)return;
+                    associate.setEnabled(true);
+                    if(received==null){diagnostic.setText("");error.setText(message);return;}
+                    try{
+                        item.put("deviceToken",received.getString("deviceToken"));item.put("deviceId",received.getString("deviceId"));
+                        if(saveProfile(index,item)){pairCode.setText("");toast("Appareil associé. Vous pouvez ouvrir l’instance.");showProfiles();}
+                        else error.setText("Le serveur a associé l’appareil, mais l’enregistrement local a échoué. Révoquez-le depuis le site avant de réessayer.");
+                    }catch(Exception e){error.setText("Association reçue mais enregistrement impossible. Révoquez l’appareil sur le site.");}
+                });
+            },"instance-pairing").start();
+        });
+        add(content,associate,8);
+        add(content,text("Connexion classique (facultative, pour les anciennes instances)",14,MUTED,true),22);
+        EditText user=field(content,"Identifiant organisateur","adresse@exemple.fr",p.optString("user"),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText pass=field(content,"Code organisateur","Code de cette instance",p.optString("pass"),secret());
+        CheckBox reveal=new CheckBox(this);reveal.setText("Afficher le code organisateur");reveal.setOnCheckedChangeListener((b,checked)->{pass.setTransformationMethod(checked?null:android.text.method.PasswordTransformationMethod.getInstance());pass.setSelection(pass.length());});add(content,reveal,3);
+        CheckBox forget=new CheckBox(this);forget.setText("Retirer l’association de ce téléphone");if(wasPaired)add(content,forget,6);
         add(content,button("Tester l’adresse",false,()->{
+            if(pairing)return;
             try{String base=InstanceUrl.normalize(url.getText().toString());diagnoseAddress(base,diagnostic);}
             catch(IllegalArgumentException ex){diagnostic.setText("Indiquez une adresse HTTPS valide.");}
         }),8);
-        add(content,button("Enregistrer",true,()->{
+        add(content,button("Enregistrer sans nouveau code",false,()->{
+            if(pairing)return;
+            if(pairCode.length()>0){error.setText("Utilisez « Associer et enregistrer » pour valider le code de synchronisation.");return;}
             try{
                 String base=InstanceUrl.normalize(url.getText().toString());String n=label.getText().toString().trim();if(n.isEmpty())throw new IllegalArgumentException("Donnez un nom à l’instance.");
                 JSONObject item=new JSONObject();item.put("label",n);item.put("base",base);item.put("nick",nick.getText().toString().trim());item.put("user",user.getText().toString().trim());item.put("pass",pass.getText().toString());
-                JSONArray updated=new JSONArray();for(int j=0;j<profiles.length();j++)updated.put(j==index?item:profiles.optJSONObject(j));if(index<0)updated.put(item);
-                if(save(updated)){pass.setText("");showProfiles();}
+                if(wasPaired&&base.equals(p.optString("base"))&&!forget.isChecked()){
+                    item.put("deviceToken",p.optString("deviceToken"));item.put("deviceId",p.optString("deviceId"));item.put("user","");item.put("pass","");
+                }
+                if(saveProfile(index,item)){pass.setText("");showProfiles();}
             }catch(Exception e){error.setText(e instanceof IllegalArgumentException&&e.getMessage()!=null?e.getMessage():"Adresse HTTPS ou champs non valides.");}
         }),8);
-        add(content,button("Annuler",false,this::showProfiles),10);
+        add(content,button("Annuler",false,()->{if(!pairing)showProfiles();}),10);
+    }
+    private boolean saveProfile(int index,JSONObject item){
+        JSONArray updated=new JSONArray();for(int j=0;j<profiles.length();j++)updated.put(j==index?item:profiles.optJSONObject(j));if(index<0)updated.put(item);
+        return save(updated);
     }
     private void invite(){
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(6),dp(20),dp(10));
@@ -247,8 +298,13 @@ public final class MainActivity extends Activity {
         if(web==null||selected==null)return;String base=selected.optString("base");String current=web.getUrl();
         if(current==null||!InstanceUrl.lobby(base,current)){if(feedback)toast("Les accès ne sont remplis que sur l’accueil de cette instance, sans lien d’invitation.");return;}
         URI u=URI.create(base);String origin=InstanceUrl.origin(u),path=u.getPath();
-        String js="(()=>{if(location.origin!=="+JSONObject.quote(origin)+"||!(location.pathname==="+JSONObject.quote(path)+"||location.pathname==="+JSONObject.quote(path+"index.html")+")||location.search||location.hash)return false;const n=document.getElementById('name'),i=document.getElementById('identifier'),p=document.getElementById('password'),l=document.getElementById('lobby');if(!n||!i||!p||!l||l.hidden||p.type!=='password')return false;n.value="+JSONObject.quote(selected.optString("nick"))+";i.value="+JSONObject.quote(selected.optString("user"))+";p.value="+JSONObject.quote(selected.optString("pass"))+";return true;})()";
-        web.evaluateJavascript(js,r->{if(feedback)toast("true".equals(r)?"Accès remplis. Vous pouvez créer votre réunion.":"Le formulaire organisateur est indisponible.");});
+        String guard="if(location.origin!=="+JSONObject.quote(origin)+"||!(location.pathname==="+JSONObject.quote(path)+"||location.pathname==="+JSONObject.quote(path+"index.html")+")||location.search||location.hash)return false;const n=document.getElementById('name'),i=document.getElementById('identifier'),p=document.getElementById('password'),l=document.getElementById('lobby');if(!n||!i||!p||!l||l.hidden)return false;";
+        String nick=JSONObject.quote(selected.optString("nick"));
+        String token=selected.optString("deviceToken");boolean paired=token.matches("[a-f0-9]{64}");
+        String js;
+        if(paired)js="(()=>{"+guard+"if(!n.value)n.value="+nick+";return typeof window.dendrilaPairDevice==='function'&&window.dendrilaPairDevice("+JSONObject.quote(token)+");})()";
+        else js="(()=>{"+guard+"if(p.type!=='password')return false;"+(feedback?"":"if(i.value||p.value)return true;")+"if(!n.value)n.value="+nick+";i.value="+JSONObject.quote(selected.optString("user"))+";p.value="+JSONObject.quote(selected.optString("pass"))+";return i.value==="+JSONObject.quote(selected.optString("user"))+"&&p.value==="+JSONObject.quote(selected.optString("pass"))+";})()";
+        web.evaluateJavascript(js,r->{if(paired&&!"true".equals(r))toast("L’instance ne prend pas en charge l’association. Vérifiez sa mise à jour.");else if(feedback)toast("true".equals(r)?(paired?"Appareil associé. Vous pouvez créer votre réunion.":"Accès remplis. Vous pouvez créer votre réunion."):"Le formulaire organisateur est indisponible.");});
     }
     private void askMedia(PermissionRequest request,String base){
         if(web==null||pendingPermission!=null||!InstanceUrl.sameOrigin(base,request.getOrigin().toString())||!InstanceUrl.inside(base,web.getUrl()==null?"":web.getUrl())){request.deny();return;}
@@ -305,7 +361,7 @@ public final class MainActivity extends Activity {
         void pollChunk(int end){eval("window."+slot+"?.chunk??null",r->{if("null".equals(r)){later(()->pollChunk(end));return;}try{String chunk=(String)new JSONTokener(r).nextValue();byte[] bytes=Base64.decode(chunk,Base64.DEFAULT);if(bytes.length!=end-offset)throw new IllegalStateException();out.write(bytes);offset=end;reading=false;next();}catch(Exception e){finish(false);}});}
         void finish(boolean ok){if(done)return;done=true;if(out!=null){try{out.close();}catch(Exception ignored){ok=false;}}if(web==owner)owner.evaluateJavascript("delete window."+slot,null);if(download==this)download=null;toast(ok?"Fichier enregistré.":"Téléchargement annulé ou incomplet.");}
     }
-    @Override public void onBackPressed(){if(web!=null)confirmExit(false);else if(key!=null)showProfiles();else super.onBackPressed();}
+    @Override public void onBackPressed(){if(pairing)return;if(web!=null)confirmExit(false);else if(key!=null)showProfiles();else super.onBackPressed();}
     @Override protected void onStop(){super.onStop();backgroundAt=SystemClock.elapsedRealtime();}
     @Override protected void onResume(){super.onResume();if(backgroundAt>0&&web==null&&key!=null&&SystemClock.elapsedRealtime()-backgroundAt>300000)lock();backgroundAt=0;}
     @Override protected void onDestroy(){closeWeb();if(key!=null)Arrays.fill(key,(byte)0);key=null;profiles=new JSONArray();super.onDestroy();}

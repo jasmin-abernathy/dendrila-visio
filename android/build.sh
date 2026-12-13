@@ -8,8 +8,8 @@ JAR="$SDK/platforms/android-35/android.jar"
 test -f "$JAR"
 rm -rf out
 mkdir -p out/classes out/dex out/test
-VERSION_NAME="${DENDRILA_VERSION_NAME:-0.1.1}"
-VERSION_CODE="${DENDRILA_VERSION_CODE:-2}"
+VERSION_NAME="${DENDRILA_VERSION_NAME:-0.2.0}"
+VERSION_CODE="${DENDRILA_VERSION_CODE:-3}"
 [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-build\.[1-9][0-9]*)?$ ]]
 [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
 APK=out/dendrila-visio.apk

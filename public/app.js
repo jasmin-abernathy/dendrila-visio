@@ -394,13 +394,53 @@ $('resetForm').addEventListener('submit',async e=>{
     $('recoveryStatus').textContent='Votre code a été réinitialisé. Vous pouvez maintenant créer une réunion.';
   }catch(e){$('resetStatus').textContent=e.message;}finally{$('resetSubmit').disabled=false;}
 });
+// The Android vault provides only its scoped device token, never the master password.
+let nativeDeviceToken='';
+function organizerAuth(){return nativeDeviceToken?{deviceToken:nativeDeviceToken}:{password:$('password').value,identifier:$('identifier').value.trim()};}
+function renderPairedDevice(){
+  const paired=!!nativeDeviceToken;$('organizerCredentials').hidden=paired;$('pairedDeviceStatus').hidden=!paired;
+  $('identifier').disabled=paired;$('password').disabled=paired;
+  $('password').required=!paired&&!invitePattern.test(invitation());
+}
+Object.defineProperty(window,'dendrilaPairDevice',{value:function(token){
+  if(!/^[a-f0-9]{64}$/.test(token)||location.search||location.hash||$('lobby').hidden)return false;
+  nativeDeviceToken=token;$('password').value='';$('identifier').value='';renderPairedDevice();return true;
+},writable:false,configurable:false});
+function pairingPassword(){return {password:$('password').value,identifier:$('identifier').value.trim()};}
+let pairingBusy=false,pairCodeTimer=0;
+function hidePairCode(){clearTimeout(pairCodeTimer);$('pairCode').hidden=true;$('pairCode').textContent='';}
+async function managePairing(action,extra={}){
+  if(pairingBusy)return;pairingBusy=true;$('pairStatus').textContent='Vérification…';
+  try{
+    const data=await api(action,{...pairingPassword(),...extra},null);
+    if(action==='pairCreate'){
+      hidePairCode();$('pairCode').textContent=data.code+' — valable 10 minutes, une seule utilisation.';$('pairCode').hidden=false;
+      pairCodeTimer=setTimeout(hidePairCode,Math.max(0,data.expires*1000-Date.now()));
+      $('pairStatus').textContent='Saisissez le code dans l’application. Ne le communiquez à personne.';
+    }else if(action==='pairList'){
+      const list=$('pairDevices');list.replaceChildren();
+      for(const device of data.devices){
+        const item=document.createElement('p'),label=document.createElement('span'),revoke=document.createElement('button');
+        label.textContent=device.label+' — '+new Date(Number(device.created)*1000).toLocaleDateString('fr-FR')+' ';
+        revoke.type='button';revoke.textContent='Révoquer';revoke.addEventListener('click',()=>{if(confirm('Révoquer cet appareil ?'))void managePairing('pairRevoke',{deviceId:device.id});});
+        item.append(label,revoke);list.append(item);
+      }
+      $('pairStatus').textContent=data.devices.length?'Appareils associés : '+data.devices.length:'Aucun appareil associé.';
+    }else{
+      $('pairDevices').replaceChildren();$('pairStatus').textContent='Appareil révoqué. Actualisez la liste pour voir les appareils restants.';
+    }
+  }catch(e){$('pairStatus').textContent=e.message;}finally{pairingBusy=false;}
+}
+$('pairGenerate').addEventListener('click',()=>void managePairing('pairCreate'));
+$('pairList').addEventListener('click',()=>void managePairing('pairList'));
+$('pairManage').addEventListener('toggle',()=>{if(!$('pairManage').open)hidePairCode();});
 function configureLobby(){
   const guest=invitePattern.test(invitation()),reset=invitePattern.test(recoveryToken());
   $('resetPanel').hidden=!reset;$('entry').hidden=reset;$('recoveryDetails').hidden=guest||reset;
   $('deviceTest').hidden=reset;
   if(reset){$('deviceTest').open=false;$('scheduleResult').hidden=true;$('newPassword').focus();}
   if(guest)$('scheduleResult').hidden=true;notifyContext=null;$('individualInvites').hidden=true;
-  $('hostFields').hidden=guest;$('password').required=!guest;$('joinManual').hidden=guest||reset;
+  $('hostFields').hidden=guest;renderPairedDevice();$('password').required=!guest&&!nativeDeviceToken;$('joinManual').hidden=guest||reset;
   $('welcome').textContent=guest?'Vous êtes invité à une réunion.':'Votre réunion, simplement.';
   configureSchedule();
   clearTimeout(lobbyTimer);lobbyEpoch++;$('enter').disabled=false;
@@ -421,11 +461,11 @@ $('entry').addEventListener('submit',async e=>{
     if(!invitePattern.test(key)&&$('schedule').checked){
       const starts=Math.floor(new Date($('scheduleDate').value).getTime()/1000);
       if(!Number.isFinite(starts)||starts<=Date.now()/1000)throw new Error('Choisissez une date future.');
-      const planned=await api('schedule',{name,password:$('password').value,identifier:$('identifier').value.trim(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked},null);
+      const planned=await api('schedule',{name,...organizerAuth(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked},null);
       showSchedule(planned);$('password').value='';return;
     }
-    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),access:manualAccess(),previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,password:$('password').value,identifier:$('identifier').value.trim(),recording:$('allowRecording').checked},null);
-    clearTimeout(lobbyTimer);lobbyEpoch++;stopDeviceTest();$('deviceTest').open=false;
+    current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),access:manualAccess(),previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,...organizerAuth(),recording:$('allowRecording').checked},null);
+    hidePairCode();clearTimeout(lobbyTimer);lobbyEpoch++;stopDeviceTest();$('deviceTest').open=false;
     $('scheduleResult').hidden=true;$('individualInvites').hidden=true;notifyContext=null;updateRecording(current);
     current.name=name;resetHands();refreshPinOptions();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite)+(invitePattern.test(manualAccess())?'&access='+manualAccess():''));
     $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('lock').hidden=!current.host;setRoomLocked(current.locked);$('share').hidden=typeof navigator.share!=='function';$('leave').textContent=current.host?'Terminer pour tout le monde':'Quitter';

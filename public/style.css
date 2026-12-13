@@ -151,3 +151,5 @@ footer a{color:var(--green)}
 #inviteMessage{width:100%;font:inherit;border:1px solid #9db5a8;border-radius:.65rem;padding:.65rem .85rem;resize:vertical}
 
 .recipientRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.45rem;padding:.4rem 0;border-bottom:1px solid var(--line)}
+
+#organizerCredentials{display:grid;gap:.5rem}#pairManage button{margin:.25rem 0;max-width:100%;white-space:normal}#pairCode{font-family:ui-monospace,monospace;font-weight:700;overflow-wrap:anywhere}#pairDevices p{display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap}#pairDevices span{min-width:0;overflow-wrap:anywhere}

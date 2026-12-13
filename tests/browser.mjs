@@ -507,6 +507,24 @@ try{
   const ics=readFileSync(await calendarDownload.path(),'utf8').replace(/\r\n /g,'');
   assert(ics.includes('BEGIN:VCALENDAR')&&ics.includes('SUMMARY:Réunion de préparation')&&ics.includes(scheduled.link)&&ics.includes('DTSTART:'));
   await dimensions(guest,'scheduled-lobby');
+  // Pairing UI and the app-facing setter: real API, no password in the paired form.
+  execFileSync('php',['-r','$d=new PDO("sqlite:".$argv[1]);$d->exec("DELETE FROM attempts");',cfg.database]);
+  await host.goto(origin);await host.locator('#password').fill(password);
+  await host.locator('#pairManage summary').click();
+  await host.locator('#pairGenerate').click();await visible(host,'#pairCode');
+  const pairingCode=(await host.locator('#pairCode').textContent()).match(/(?:[A-F0-9]{4}-){3}[A-F0-9]{4}/)[0];
+  const response=await fetch(origin+'/api',{method:'POST',headers:{'Content-Type':'application/json','Origin':origin},body:JSON.stringify({action:'pairRedeem',code:pairingCode,label:'Android browser test'})});
+  assert.equal(response.status,200);const {deviceToken}=await response.json();
+  const pairedPage=await contexts[0].newPage();await pairedPage.goto(origin);
+  assert.equal(await pairedPage.evaluate(token=>window.dendrilaPairDevice(token),deviceToken),true);
+  await visible(pairedPage,'#pairedDeviceStatus');assert.equal(await pairedPage.locator('#password').isVisible(),false);
+  await pairedPage.locator('#name').fill('Android test');await pairedPage.locator('#enter').click();
+  await visible(pairedPage,'#meeting');
+  await pairedPage.locator('#leave').click();
+  await pairedPage.close();
+  await host.locator('#pairList').click();await host.getByText('Android browser test',{exact:false}).waitFor();
+  host.once('dialog',d=>d.accept());await host.getByRole('button',{name:'Révoquer',exact:true}).click();
+  await host.getByText('Appareil révoqué.',{exact:false}).waitFor();
   assert.deepEqual(errors,[]);
   console.log('Browser smoke: two real WebRTC peers, bidirectional decoded video, explicit sender streams, RTP health, rendering recovery and independent remote audio, bidirectional data channel, media controls, requested microphone echo/noise/gain processing, remote shared-screen pixels and camera restoration, unsupported capture detection, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{

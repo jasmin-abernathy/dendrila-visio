@@ -14,3 +14,6 @@ Sans variables de signature, le script signe avec une clé de test éphémère :
 
 ## Publication automatique
 La première publication reprend à l’identique l’APK 0.1.0 vérifiée et déjà compilée. Les suivantes compilent les fichiers Android modifiés sur main, vérifient la signature de test et le SHA-256, puis publient une préversion GitHub distincte avec un numéro de build croissant. La [page Android du catalogue](https://app.lepotager.org/projets/dendrila-visio/#android) sélectionne la dernière APK publiée. Aucun secret de signature permanente n’est configuré : une nouvelle compilation peut nécessiter une désinstallation, qui efface les profils locaux.
+
+## Synchronisation avec une instance compatible
+Sur le site web, saisissez les accès organisateur et ouvrez « Synchroniser l’application Android ». Générez le code à usage unique (10 minutes), puis dans l’APK ajoutez ou modifiez l’instance et saisissez ce code. L’échange HTTPS enregistre une autorisation d’appareil distincte du mot de passe organisateur, dans le coffre local. Elle permet de créer et programmer les réunions, pas de gérer les associations. Vous pouvez révoquer chaque appareil depuis le site ; un changement ou une récupération du mot de passe révoque toutes les associations. Les anciennes instances acceptent toujours les accès classiques.

@@ -153,3 +153,6 @@ les demandes sont limitées. Les réponses publiques ne révèlent pas l'identif
 Le nouveau mot de passe est haché dans la base privée. Une modification manuelle
 de l'identifiant ou du hachage dans le fichier de configuration invalide les
 réinitialisations précédentes et redonne priorité à la configuration.
+
+### Associer Dendrila Visio Android
+Sur la page d’accueil de l’instance, renseignez vos accès organisateur et ouvrez « Synchroniser l’application Android ». Le code généré est valable dix minutes et ne peut être échangé qu’une fois. Dans l’APK, ajoutez l’adresse HTTPS et renseignez ce code. Chaque autorisation est révocable depuis le site ; un changement du code organisateur révoque les associations. Les seules autorisations accordées à l’appareil sont la création et la programmation de réunions. Aucun mot de passe organisateur n’est transféré à l’APK par synchronisation.
