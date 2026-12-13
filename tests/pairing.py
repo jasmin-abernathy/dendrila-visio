@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory() as d:
         cfg={'origin':origin,'organizer_identifier':identifier,'password_hash':subprocess.check_output(['php','-r','echo password_hash($argv[1],PASSWORD_DEFAULT);',pw],text=True),'rate_secret':'local-only','database':str(database),'ice_servers':[]}
         config.write_text('<?php return '+subprocess.check_output(['php','-r','echo var_export(json_decode($argv[1],true),true);',json.dumps(cfg)],text=True)+';')
     configure(password)
-    proc=subprocess.Popen(['php','-S',f'127.0.0.1:{port}','-t',str(ROOT/'public'),str(ROOT/'tests/router.php')],env=dict(os.environ,DENDRILA_VISIO_CONFIG=str(config)),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    proc=subprocess.Popen(['php','-d','opcache.enable=0','-d','opcache.enable_cli=0','-S',f'127.0.0.1:{port}','-t',str(ROOT/'public'),str(ROOT/'tests/router.php')],env=dict(os.environ,DENDRILA_VISIO_CONFIG=str(config)),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def api(action,status=200,extra_headers=None,token=None,**fields):
         headers={'Origin':origin,'Content-Type':'application/json'}
         if token:headers['Authorization']='Bearer '+token
