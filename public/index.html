@@ -8,7 +8,7 @@
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
 <link rel="stylesheet" href="style.css?v=0.1.0-management1">
-<script src="app.js?v=0.1.0-management1" defer></script>
+<script src="app.js?v=0.1.0-planned1" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -18,6 +18,8 @@
   <h1 id="welcome">Votre réunion, simplement.</h1>
   <p id="intro">Créez un salon privé ou rejoignez une invitation. Aucun compte n’est nécessaire pour les invités.</p>
   <button type="button" id="organizerOpen">Espace organisateur</button>
+  <button type="button" id="plannedOpen" hidden aria-controls="plannedPanel" aria-expanded="false">Mes réunions prévues</button>
+  <div id="plannedHome"></div>
   <p id="lobbyStatus" role="status" hidden></p>
   <a id="guestCalendar" download="reunion.ics" hidden>Ajouter à mon agenda (.ics / Apple Calendrier)</a>
   <details id="deviceTest">
@@ -71,7 +73,8 @@
   </form>
   <div id="organizerMenu" hidden>
     <div class="organizerHead"><p class="muted">Session organisateur active</p><button type="button" id="organizerLogout">Déconnexion</button></div>
-    <nav class="organizerNav" aria-label="Menu de gestion"><button type="button" id="showDevices" aria-controls="pairManage" aria-expanded="false">Appareils Android</button></nav>
+    <nav class="organizerNav" aria-label="Menu de gestion"><button type="button" id="showPlanned" aria-controls="plannedPanel" aria-expanded="false">Mes réunions prévues</button><button type="button" id="showDevices" aria-controls="pairManage" aria-expanded="false">Appareils Android</button></nav>
+    <div id="plannedManagement"></div>
     <section id="pairManage" hidden aria-labelledby="pairTitle">
       <h2 id="pairTitle">Synchronisation Android</h2><p class="muted">Générez un code temporaire, puis saisissez-le dans Dendrila Visio avec cette adresse d’instance.</p>
       <button type="button" class="primary" id="pairGenerate">Générer un code de synchronisation</button>
@@ -79,6 +82,13 @@
       <h2>Appareils associés</h2><button type="button" id="pairList">Actualiser la liste</button><div id="pairDevices"></div><p id="pairStatus" role="status"></p>
     </section>
   </div>
+</section>
+<section id="plannedPanel" hidden aria-labelledby="plannedTitle">
+  <h2 id="plannedTitle">Mes réunions prévues</h2>
+  <label for="plannedName">Prénom ou pseudonyme</label><input id="plannedName" maxlength="60" autocomplete="nickname">
+  <p class="muted">Vous pouvez ouvrir chaque salon 15 minutes avant la réunion. Les invitations déjà envoyées restent valables.</p>
+  <button type="button" id="plannedRefresh">Actualiser</button>
+  <p id="plannedStatus" role="status"></p><div id="plannedList"></div>
 </section>
 <section id="meeting" hidden>
   <div class="meetingHead"><div><p class="eyebrow">Salon privé</p><h1>Réunion en cours</h1><p id="connection" role="status">Connexion…</p><p id="speakerInfo" class="muted" hidden>Au premier plan : <strong id="speakerName"></strong><span id="speakerMode"></span></p></div><div><button id="play" class="primary" type="button" hidden>Activer la lecture</button><button id="share" type="button" hidden>Partager l’invitation</button><button id="copy" type="button">Copier l’invitation</button><button id="lock" type="button" aria-pressed="false" hidden>Verrouiller les entrées</button></div></div>
@@ -120,5 +130,5 @@
 <p id="recordDownload" role="status" hidden><a id="recordFile" download>Télécharger mon enregistrement</a></p>
 <p id="error" role="alert" hidden></p>
 </main>
-<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.4 · espace organisateur</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
+<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.5 · espace organisateur</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
 </body></html>

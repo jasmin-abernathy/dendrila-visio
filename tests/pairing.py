@@ -61,10 +61,46 @@ with tempfile.TemporaryDirectory() as d:
         room=api('create',deviceToken=device,name='Paired',recording=False);assert room['host']
         api('close',token=room['token'])
         planned=api('schedule',deviceToken=device,name='Paired',title='Test',starts=int(time.time())+3600,recording=False);assert planned['hostKey']
+        # Existing schedules store only hashes; start from the list without the private host link.
+        api('plannedList',401)
+        api('plannedList',401,token=device)
+        api('plannedList',403,deviceToken='0'*64)
+        matches=api('plannedList',deviceToken=device)['meetings']
+        assert matches==api('plannedList',token=management)['meetings']
+        item=matches[0]
+        assert item['title']=='Test' and not item['canStart'] and planned['invite'] not in json.dumps(matches) and planned['hostKey'] not in json.dumps(matches)
+        api('plannedStart',409,deviceToken=device,meetingId=item['id'],name='Paired')
+        legacy=api('schedule',deviceToken=device,name='Paired',title='Old invitation',starts=int(time.time())+60,participants=['guest@example.invalid'],recording=True)
+        manual=api('manualLink',invite=legacy['invite'],hostKey=legacy['hostKey'],email='guest@example.invalid')['access']
+        item=api('plannedList',deviceToken=device)['meetings'][0]
+        assert item['title']=='Old invitation' and item['canStart']
+        api('plannedStart',401,meetingId=item['id'],name='Guest')
+        room=api('plannedStart',deviceToken=device,meetingId=item['id'],name='Paired')
+        assert room['host'] and room['recording'] and room['invite']!=legacy['invite']
+        api('plannedStart',404,token=management,meetingId=item['id'],name='Duplicate')
+        assert api('lobby',invite=legacy['invite'])['requiresCode']
+        assert api('lobby',invite=room['invite'])['requiresCode']
+        api('join',403,invite=room['invite'],name='Uninvited')
+        guest=api('join',invite=legacy['invite'],name='Guest',access=manual)
+        assert guest['room']==room['room'] and not guest['host']
+        api('join',409,invite=room['invite'],name='Replay',access=manual)
+        resumed=api('join',invite=room['invite'],name='Paired',previous=room['token'])
+        assert resumed['host'] and resumed['room']==room['room']
+        api('close',token=resumed['token'])
+        api('lobby',404,invite=room['invite'])
+        api('lobby',404,invite=legacy['invite'])
+        # Web management can open the same schedule list independently of device credentials.
+        with sqlite3.connect(database) as db:db.execute('UPDATE scheduled_rooms SET starts=?',(int(time.time())+60,))
+        item=api('plannedList',token=management)['meetings'][0]
+        webroom=api('plannedStart',token=management,meetingId=item['id'],name='Web')
+        assert webroom['host'] and api('plannedList',deviceToken=device)['meetings']==[]
+        api('close',token=webroom['token'])
         reset_attempts()
         api('pairRevoke',401,token=device,deviceId=device_id)
         api('pairRevoke',token=management,deviceId=device_id)
         api('create',403,deviceToken=device,name='Revoked')
+        api('plannedList',403,deviceToken=device)
+        api('plannedStart',403,deviceToken=device,meetingId='0'*64,name='Revoked')
         assert api('pairList',token=management)['devices']==[]
         expired=api('pairCreate',token=management)
         with sqlite3.connect(database) as db:db.execute('UPDATE organizer_pair_codes SET expires=0')
@@ -73,6 +109,7 @@ with tempfile.TemporaryDirectory() as d:
         p2=api('pairRedeem',code=pending['code'],label='Second phone')
         api('organizerLogout',token=management)
         api('pairList',401,token=management)
+        api('plannedList',401,token=management)
         management=api('organizerLogin',**auth)['managementToken']
         with sqlite3.connect(database) as db:db.execute('UPDATE organizer_management SET expires=0')
         api('pairCreate',401,token=management)

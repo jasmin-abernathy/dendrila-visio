@@ -401,7 +401,9 @@ function renderPairedDevice(){
   const paired=!!nativeDeviceToken;$('organizerCredentials').hidden=paired;$('pairedDeviceStatus').hidden=!paired;
   $('identifier').disabled=paired;$('password').disabled=paired;
   $('password').required=!paired&&!invitePattern.test(invitation());
-  $('organizerOpen').hidden=paired||invitePattern.test(invitation())||invitePattern.test(recoveryToken());
+  const plain=!invitePattern.test(invitation())&&!invitePattern.test(recoveryToken());
+  $('organizerOpen').hidden=paired||!plain;$('plannedOpen').hidden=!paired||!plain;
+  if(!plain&&!$('plannedPanel').hidden)closePlanned();
 }
 Object.defineProperty(window,'dendrilaPairDevice',{value:function(token){
   if(!/^[a-f0-9]{64}$/.test(token)||location.search||location.hash||$('lobby').hidden)return false;
@@ -440,7 +442,81 @@ $('pairCopy').addEventListener('click',async()=>{if(!shownPairCode)return;try{aw
 
 // Short-lived management session, kept in memory only. Paired-device credentials cannot manage devices.
 let managementToken='',managementTimer=0,managementEpoch=0;
+let plannedEpoch=0,plannedStarting=false,plannedTimer=0,plannedContext='';
+function closePlanned(){
+  plannedEpoch++;clearInterval(plannedTimer);plannedTimer=0;plannedContext='';
+  $('plannedPanel').hidden=true;$('plannedList').replaceChildren();$('plannedStatus').textContent='';
+  $('plannedOpen').setAttribute('aria-expanded','false');$('showPlanned').setAttribute('aria-expanded','false');
+}
+function plannedAuth(context){
+  return context==='device'&&nativeDeviceToken?[{deviceToken:nativeDeviceToken},null]:
+    context==='web'&&managementToken?[{},managementToken]:null;
+}
+function updatePlannedButtons(){
+  const now=Date.now()/1000;
+  for(const button of $('plannedList').querySelectorAll('button[data-start]')){
+    const open=now>=Number(button.dataset.start)-900&&now<Number(button.dataset.expires);
+    button.disabled=plannedStarting||!open;
+    button.textContent=open?'Ouvrir comme organisateur':'Ouverture '+new Date(Number(button.dataset.openAt)*1000).toLocaleString('fr-FR');
+  }
+}
+async function refreshPlanned(){
+  if(plannedStarting||!plannedContext)return;
+  const context=plannedContext,auth=plannedAuth(context),epoch=++plannedEpoch;
+  if(!auth)return;
+  $('plannedRefresh').disabled=true;$('plannedStatus').textContent='Chargement…';
+  try{
+    const data=await api('plannedList',auth[0],auth[1]);
+    if(epoch!==plannedEpoch||context!==plannedContext)return;
+    const list=$('plannedList');list.replaceChildren();
+    for(const item of data.meetings){
+      const row=document.createElement('div'),title=document.createElement('h3'),date=document.createElement('p'),open=document.createElement('button');
+      row.className='recipientRow';title.textContent=item.title;date.textContent=new Date(item.starts*1000).toLocaleString('fr-FR',{dateStyle:'full',timeStyle:'short'});open.type='button';open.className='primary';
+      // Offset using the server clock (even if the phone's clock is inaccurate).
+      const offset=Date.now()/1000-data.serverTime;
+      open.dataset.openAt=String(item.starts-900);open.dataset.start=String(item.starts+offset);open.dataset.expires=String(item.expires+offset);
+      open.addEventListener('click',()=>void openPlanned(item.id));
+      const info=document.createElement('div');info.append(title,date);row.append(info,open);list.append(row);
+    }
+    $('plannedStatus').textContent=data.meetings.length?'':'Aucune réunion prévue pour le moment.';
+    updatePlannedButtons();
+  }catch(e){if(epoch===plannedEpoch){$('plannedList').replaceChildren();$('plannedStatus').textContent=e.message;}}
+  finally{if(epoch===plannedEpoch)$('plannedRefresh').disabled=false;}
+}
+function togglePlanned(context){
+  if(plannedStarting)return;
+  if(plannedContext===context){closePlanned();return;}
+  closePlanned();
+  if(!plannedAuth(context))return;
+  if(context==='web'){
+    $('pairManage').hidden=true;$('showDevices').setAttribute('aria-expanded','false');hidePairCode();
+  }
+  plannedContext=context;$((context==='device'?'plannedHome':'plannedManagement')).append($('plannedPanel'));
+  $('plannedName').value=$('name').value;$('plannedPanel').hidden=false;
+  $(context==='device'?'plannedOpen':'showPlanned').setAttribute('aria-expanded','true');
+  $('plannedRefresh').disabled=false;plannedTimer=setInterval(updatePlannedButtons,1000);void refreshPlanned();
+}
+async function openPlanned(meetingId){
+  if(plannedStarting||current||$('enter').disabled)return;
+  const name=$('plannedName').value.trim(),auth=plannedAuth(plannedContext);
+  if(!auth)return;
+  if(!name){$('plannedStatus').textContent='Indiquez un prénom ou un pseudonyme.';$('plannedName').focus();return;}
+  if(!window.isSecureContext||!window.RTCPeerConnection){$('plannedStatus').textContent='Un navigateur compatible WebRTC et HTTPS est requis.';return;}
+  plannedStarting=true;$('enter').disabled=true;$('plannedRefresh').disabled=true;updatePlannedButtons();$('plannedStatus').textContent='Ouverture…';
+  prepareAudioContext();
+  try{
+    current=await api('plannedStart',{...auth[0],meetingId,name},auth[1]);
+    if(managementToken)closeManagementPanel();
+    closePlanned();$('name').value=name;enterMeeting(name);
+  }catch(e){$('plannedStatus').textContent=e.message;}
+  finally{plannedStarting=false;$('enter').disabled=false;$('plannedRefresh').disabled=false;updatePlannedButtons();}
+}
+$('plannedOpen').addEventListener('click',()=>togglePlanned('device'));
+$('showPlanned').addEventListener('click',()=>togglePlanned('web'));
+$('plannedRefresh').addEventListener('click',()=>void refreshPlanned());
+
 function clearManagement(){
+  if(plannedContext==='web')closePlanned();
   managementEpoch++;clearTimeout(managementTimer);managementToken='';hidePairCode();
   $('organizerLogin').hidden=false;$('organizerMenu').hidden=true;$('pairManage').hidden=true;
   $('showDevices').setAttribute('aria-expanded','false');$('pairDevices').replaceChildren();$('pairStatus').textContent='';
@@ -473,7 +549,8 @@ $('organizerLogin').addEventListener('submit',async e=>{
   finally{if(epoch===managementEpoch)$('organizerLoginButton').disabled=false;}
 });
 $('showDevices').addEventListener('click',()=>{
-  if(!managementToken)return;
+  if(!managementToken||plannedStarting)return;
+  if(plannedContext==='web')closePlanned();
   const opening=$('pairManage').hidden;$('pairManage').hidden=!opening;$('showDevices').setAttribute('aria-expanded',String(opening));
   if(opening)void managePairing('pairList');else hidePairCode();
 });
@@ -494,7 +571,7 @@ configureLobby();
 $('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'')+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('access')||'')?'&access='+new URLSearchParams(u.hash.slice(1)).get('access'):'');configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
 window.addEventListener('hashchange',()=>{if(!current){if(!$('organizerPanel').hidden)closeManagementPanel();configureLobby();}});
 $('entry').addEventListener('submit',async e=>{
-  e.preventDefault();error('');$('meetingEnded').hidden=true;
+  e.preventDefault();if(plannedStarting||current)return;error('');$('meetingEnded').hidden=true;
   if(!window.isSecureContext||!window.RTCPeerConnection){error('Un navigateur compatible WebRTC et HTTPS est requis.');return;}
   $('enter').disabled=true;
   // Start the local analysis context during a user gesture, including for listeners with mic off.
@@ -505,16 +582,20 @@ $('entry').addEventListener('submit',async e=>{
       const starts=Math.floor(new Date($('scheduleDate').value).getTime()/1000);
       if(!Number.isFinite(starts)||starts<=Date.now()/1000)throw new Error('Choisissez une date future.');
       const planned=await api('schedule',{name,...organizerAuth(),title:$('scheduleTitle').value.trim(),starts,participants:$('participantEmails').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),recording:$('allowRecording').checked},null);
-      showSchedule(planned);$('password').value='';return;
+      showSchedule(planned);$('password').value='';if(plannedContext==='device')void refreshPlanned();return;
     }
     current=invitePattern.test(key)?(invitePattern.test(hostKey())?await api('start',{name,invite:key,hostKey:hostKey()},null):await api('join',{name,invite:key,code:$('guestCode').value.trim(),access:manualAccess(),previous:prior?.invite===key?prior.token:''},null)):await api('create',{name,...organizerAuth(),recording:$('allowRecording').checked},null);
+    enterMeeting(name);
+  }catch(e){error(e.message);}finally{$('enter').disabled=false;}
+});
+function enterMeeting(name){
+  closePlanned();error('');$('meetingEnded').hidden=true;
     hidePairCode();clearTimeout(lobbyTimer);lobbyEpoch++;stopDeviceTest();$('deviceTest').open=false;
     $('scheduleResult').hidden=true;$('individualInvites').hidden=true;notifyContext=null;updateRecording(current);
     current.name=name;resetHands();refreshPinOptions();store({invite:current.invite,token:current.token});history.replaceState(null,'',inviteUrl(current.invite)+(invitePattern.test(manualAccess())?'&access='+manualAccess():''));
     $('password').value='';mediaError('');screenControl();$('lobby').hidden=true;$('meeting').hidden=false;$('localName').textContent=name+' (vous)';$('lock').hidden=!current.host;setRoomLocked(current.locked);$('share').hidden=typeof navigator.share!=='function';$('leave').textContent=current.host?'Terminer pour tout le monde':'Quitter';
     stopped=false;ack=0;failures=0;startSessionWatchdog();updateTileLayout();startSpeakerTracking();startVideoHealth();status('Recherche des participants…');poll();
-  }catch(e){error(e.message);}finally{$('enter').disabled=false;}
-});
+}
 function refreshPinOptions(){
   $('pinOptions').replaceChildren(new Option('Vous','local'),...[...peers.values()].map(peer=>new Option(peer.info.name,peer.id)));
   if(viewMode!=='auto'&&viewMode!=='grid'&&viewMode!=='screen'&&viewMode!=='local'&&!peers.has(viewMode))viewMode='auto';

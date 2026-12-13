@@ -180,6 +180,7 @@ try {
     $db=new PDO('sqlite:'.$config['database'],null,null,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
     $db->exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;');
     $db->exec("CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,invite TEXT UNIQUE NOT NULL,expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS room_invite_aliases(invite TEXT PRIMARY KEY,room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS peers(id TEXT PRIMARY KEY,room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,auth TEXT UNIQUE NOT NULL,name TEXT NOT NULL,host INTEGER NOT NULL,seen INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS peers_room ON peers(room);
 CREATE TABLE IF NOT EXISTS hand_queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,peer TEXT UNIQUE NOT NULL REFERENCES peers(id) ON DELETE CASCADE);
@@ -302,6 +303,35 @@ CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key
             $result=['ok'=>true];
         }
         }
+    } elseif (in_array($action,['plannedList','plannedStart'],true)) {
+        // An Android device may organize meetings, but cannot manage other devices.
+        $deviceToken=field($a,'deviceToken',64);
+        if($deviceToken!==''){
+            if(!preg_match('/^[a-f0-9]{64}$/D',$deviceToken)||!row($db,'SELECT id FROM organizer_devices WHERE hash=? AND config_key=?',[digest($deviceToken),$pairKey]))reject(403,'Autorisation de l’appareil invalide ou révoquée. Associez-le à nouveau.');
+        }else{
+            $auth=$_SERVER['HTTP_AUTHORIZATION']??$_SERVER['REDIRECT_HTTP_AUTHORIZATION']??'';
+            if(!preg_match('/^Bearer ([a-f0-9]{64})$/D',$auth,$m)||!row($db,'SELECT hash FROM organizer_management WHERE hash=? AND config_key=? AND expires>?',[digest($m[1]),$pairKey,$now]))reject(401,'Session de gestion expirée ou absente. Connectez-vous.');
+        }
+        if($action==='plannedList'){
+            $items=stmt($db,'SELECT invite AS id,title,starts,expires FROM scheduled_rooms ORDER BY starts,id')->fetchAll(PDO::FETCH_ASSOC);
+            $result=['meetings'=>array_map(static fn($r)=>['id'=>$r['id'],'title'=>$r['title'],'starts'=>(int)$r['starts'],'expires'=>(int)$r['expires'],'canStart'=>$now>=(int)$r['starts']-900],$items),'serverTime'=>$now];
+        }else{
+            $id=keyfield($a,'meetingId');$name=namefield($a);
+            $planned=row($db,'SELECT * FROM scheduled_rooms WHERE invite=?',[$id]);
+            if(!$planned)reject(404,'Réunion introuvable, expirée ou déjà ouverte.');
+            if($now<(int)$planned['starts']-900)reject(409,'Vous pourrez ouvrir le salon 15 minutes avant la réunion.');
+            if((int)$db->query('SELECT COUNT(*) FROM rooms')->fetchColumn()>=100)reject(503,'Capacité de salons atteinte.');
+            $room=bin2hex(random_bytes(16));$expires=$now+14400;
+            // The existing invite is stored as a hash. Preserve that hash so every
+            // previously sent link and individual access code still resolves.
+            // Issue a second, random link for the organizer to use during the room.
+            $invite=secret();
+            stmt($db,'INSERT INTO rooms(id,invite,expires) VALUES(?,?,?)',[$room,$id,$expires]);
+            stmt($db,'INSERT INTO room_invite_aliases(invite,room) VALUES(?,?)',[digest($invite),$room]);
+            if($planned['recording'])stmt($db,'INSERT INTO recording_rooms VALUES(?)',[$room]);
+            stmt($db,'DELETE FROM scheduled_rooms WHERE invite=?',[$id]);
+            $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires,'iceServers'=>$config['ice_servers']??[]];
+        }
     } elseif (in_array($action,['create','schedule','organizerLogin'],true)) {
 
         // Count all organizer attempts; commit before verification so rejected guesses count.
@@ -394,7 +424,8 @@ CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key
     } elseif ($action==='lobby') {
         $invite=keyfield($a,'invite'); $hash=digest($invite);
         $planned=row($db,'SELECT starts,title FROM scheduled_rooms WHERE invite=?',[$hash]);
-        $active=row($db,'SELECT id FROM rooms WHERE invite=?',[$hash]);
+        $active=row($db,'SELECT id,invite FROM rooms WHERE invite=? OR id=(SELECT room FROM room_invite_aliases WHERE invite=?)',[$hash,$hash]);
+        if($active)$hash=$active['invite'];
         if(!$planned&&!$active) reject(404,'Invitation invalide ou expirée.');
         $result=['state'=>$planned?'waiting':'open','starts'=>$planned?(int)$planned['starts']:null,'title'=>$planned?$planned['title']:null,'requiresCode'=>(bool)row($db,'SELECT code FROM scheduled_access WHERE invite=?',[$hash])];
     } elseif ($action==='start') {
@@ -410,12 +441,14 @@ CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key
         $result=addPeer($db,$room,$name,1,$now)+['invite'=>$invite,'expires'=>$expires];
     } elseif ($action==='join') {
         $invite=keyfield($a,'invite'); $name=namefield($a);
-        $r=row($db,'SELECT id,expires FROM rooms WHERE invite=? AND expires>?',[digest($invite),$now]);
+        $hash=digest($invite);
+        $r=row($db,'SELECT id,invite,expires FROM rooms WHERE (invite=? OR id=(SELECT room FROM room_invite_aliases WHERE invite=?)) AND expires>?',[$hash,$hash,$now]);
         if (!$r) {
-            $planned=row($db,'SELECT starts FROM scheduled_rooms WHERE invite=?',[digest($invite)]);
+            $planned=row($db,'SELECT starts FROM scheduled_rooms WHERE invite=?',[$hash]);
             if ($planned) reject(409,'Réunion prévue le '.gmdate('d/m/Y à H:i',(int)$planned['starts']).' UTC. Attendez l’ouverture par l’organisateur.');
             reject(404,'Invitation invalide ou expirée.');
         }
+        $hash=$r['invite'];
         // Bound to the old authenticated peer in this room, never to a user-supplied ID.
         $previous=field($a,'previous',64);
         $old=false;
@@ -423,12 +456,12 @@ CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key
             $old=row($db,'SELECT id,host FROM peers WHERE room=? AND auth=?',[$r['id'],digest($previous)]);
         }
         $access=false;
-        if (row($db,'SELECT code FROM scheduled_access WHERE invite=?',[digest($invite)]) && !($old&&(int)$old['host'])) {
-            if($old) $access=row($db,'SELECT * FROM scheduled_access WHERE invite=? AND peer=?',[digest($invite),$old['id']]);
+        if (row($db,'SELECT code FROM scheduled_access WHERE invite=?',[$hash]) && !($old&&(int)$old['host'])) {
+            if($old) $access=row($db,'SELECT * FROM scheduled_access WHERE invite=? AND peer=?',[$hash,$old['id']]);
             if(!$access){
                 $manual=field($a,'access',64);
                 if(preg_match('/^[a-f0-9]{64}$/D',$manual)){
-                    $access=row($db,'SELECT a.* FROM scheduled_manual m JOIN scheduled_access a ON a.invite=m.invite AND a.code=m.code WHERE m.invite=? AND m.token=?',[digest($invite),digest($manual)]);
+                    $access=row($db,'SELECT a.* FROM scheduled_manual m JOIN scheduled_access a ON a.invite=m.invite AND a.code=m.code WHERE m.invite=? AND m.token=?',[$hash,digest($manual)]);
                     if(!$access)reject(403,'Lien individuel invalide.');
                     if($access['peer']!==null)reject(409,'Ce lien est déjà utilisé par un participant connecté.');
                 }
@@ -436,7 +469,7 @@ CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key
             if(!$access) {
                 $code=strtolower(trim(field($a,'code',64)));
                 if(!preg_match('/^[a-f0-9]{32}$/D',$code)) reject(403,'Code individuel requis.');
-                $access=row($db,'SELECT * FROM scheduled_access WHERE invite=? AND code=?',[digest($invite),digest($code)]);
+                $access=row($db,'SELECT * FROM scheduled_access WHERE invite=? AND code=?',[$hash,digest($code)]);
                 if(!$access) reject(403,'Code individuel invalide.');
                 if($access['peer']!==null) reject(409,'Ce code est déjà utilisé par un participant connecté.');
             }
@@ -446,7 +479,7 @@ CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key
             reject(409,'L’organisateur a verrouillé les entrées.');
         if ((int)stmt($db,'SELECT COUNT(*) FROM peers WHERE room=?',[$r['id']])->fetchColumn()>=$capacity) reject(409,'Salon complet ('.$capacity.' personnes).');
         $result=addPeer($db,$r['id'],$name,$old?(int)$old['host']:0,$now)+['invite'=>$invite,'expires'=>(int)$r['expires'],'iceServers'=>$config['ice_servers']??[]];
-        if($access) stmt($db,'UPDATE scheduled_access SET peer=? WHERE invite=? AND code=?',[$result['peer'],digest($invite),$access['code']]);
+        if($access) stmt($db,'UPDATE scheduled_access SET peer=? WHERE invite=? AND code=?',[$result['peer'],$hash,$access['code']]);
     } else {
         $p=authenticate($db,$now);
         $id=$p['id']; $room=$p['room'];
@@ -512,7 +545,7 @@ CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key
             endRoom($db,$room,$now); $result=['ok'=>true];
         } else reject(400,'Action inconnue.');
     }
-    if (in_array($action,['create','start','join','poll'],true)) {
+    if (in_array($action,['create','start','plannedStart','join','poll'],true)) {
         $roomId=$result['room']??$room;
         $result['recording']=(bool)row($db,'SELECT room FROM recording_rooms WHERE room=?',[$roomId]);
         $result['recorders']=stmt($db,'SELECT p.name FROM recorders r JOIN peers p ON p.id=r.peer WHERE p.room=? ORDER BY p.id',[$roomId])->fetchAll(PDO::FETCH_COLUMN);
