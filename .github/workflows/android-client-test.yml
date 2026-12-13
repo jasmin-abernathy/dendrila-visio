@@ -1,0 +1,37 @@
+name: Android client test build
+on:
+  push:
+    branches: [android-client-v0.1.0]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-client-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: android-client-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Ensure requested Android build tools are available
+        run: |
+          if [[ ! -d "$ANDROID_HOME/platforms/android-35" || ! -d "$ANDROID_HOME/build-tools/35.0.0" ]]; then
+            sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Run tests, compile and verify test APK
+        run: bash android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dendrila-Visio-0.1.0-test
+          path: android/out/Dendrila-Visio-0.1.0-test.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
