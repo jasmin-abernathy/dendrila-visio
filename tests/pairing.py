@@ -69,6 +69,11 @@ with tempfile.TemporaryDirectory() as d:
         assert matches==api('plannedList',token=management)['meetings']
         item=matches[0]
         assert item['title']=='Test' and not item['canStart'] and planned['invite'] not in json.dumps(matches) and planned['hostKey'] not in json.dumps(matches)
+        assert item['source']=='android-paired' and abs(item['created']-int(time.time()))<20
+        with sqlite3.connect(database) as db:
+            audit=db.execute('SELECT created,starts,source,fingerprint FROM schedule_creation_audit').fetchall()
+            assert len(audit)==1 and audit[0][2]=='android-paired' and re.fullmatch('[a-f0-9]{64}',audit[0][3])
+            assert all(secret not in str(audit) for secret in [device,planned['invite'],planned['hostKey'],password,identifier])
         api('plannedStart',409,deviceToken=device,meetingId=item['id'],name='Paired')
         legacy=api('schedule',deviceToken=device,name='Paired',title='Old invitation',starts=int(time.time())+60,participants=['guest@example.invalid'],recording=True)
         manual=api('manualLink',invite=legacy['invite'],hostKey=legacy['hostKey'],email='guest@example.invalid')['access']
@@ -95,6 +100,26 @@ with tempfile.TemporaryDirectory() as d:
         webroom=api('plannedStart',token=management,meetingId=item['id'],name='Web')
         assert webroom['host'] and api('plannedList',deviceToken=device)['meetings']==[]
         api('close',token=webroom['token'])
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT COUNT(*) FROM scheduled_creation_refs').fetchone()[0]==0
+            assert db.execute('SELECT COUNT(*) FROM schedule_creation_audit').fetchone()[0]==2
+        reset_attempts()
+        future=int(time.time())+7200
+        web=api('schedule',**auth,name='Web',title='Confidential label',starts=future)
+        legacy=api('schedule',**auth,name='Android legacy',title='Confidential label',starts=future,extra_headers={'User-Agent':'Mozilla/5.0 (Linux; Android 10; Model; wv) AppleWebKit/537.36 Version/4.0'})
+        rows=api('plannedList',token=management)['meetings']
+        assert {r['source'] for r in rows}=={'web-password','android-webview'}
+        with sqlite3.connect(database) as db:
+            audit=db.execute('SELECT fingerprint,source FROM schedule_creation_audit WHERE starts=?',(future,)).fetchall()
+            assert len(audit)==2 and audit[0][0]==audit[1][0] and 'Confidential label' not in str(audit)
+            # Existing meetings created before the audit migration have unknown provenance.
+            db.execute('DELETE FROM scheduled_creation_refs WHERE invite=?',(hashlib.sha256(web['invite'].encode()).hexdigest(),))
+            # Unlinked audit rows expire; pending refs survive until their meetings end.
+            db.execute('UPDATE schedule_creation_audit SET created=0')
+        rows=api('plannedList',token=management)['meetings']
+        assert any(r['created'] is None and r['source'] is None for r in rows)
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT COUNT(*) FROM schedule_creation_audit').fetchone()[0]==1
         reset_attempts()
         api('pairRevoke',401,token=device,deviceId=device_id)
         api('pairRevoke',token=management,deviceId=device_id)

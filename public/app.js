@@ -476,7 +476,14 @@ async function refreshPlanned(){
       const offset=Date.now()/1000-data.serverTime;
       open.dataset.openAt=String(item.starts-900);open.dataset.start=String(item.starts+offset);open.dataset.expires=String(item.expires+offset);
       open.addEventListener('click',()=>void openPlanned(item.id));
-      const info=document.createElement('div');info.append(title,date);row.append(info,open);list.append(row);
+      const info=document.createElement('div');info.append(title,date);
+      if(Number.isFinite(item.created)&&item.created>0){
+        const provenance=document.createElement('p');
+        const sources={'android-paired':'application Android associée','android-webview':'WebView Android (détectée)','web-password':'web / code organisateur'};
+        provenance.className='muted';provenance.textContent='Créée le '+new Date(item.created*1000).toLocaleString('fr-FR')+' · '+(sources[item.source]||'origine inconnue');
+        info.append(provenance);
+      }
+      row.append(info,open);list.append(row);
     }
     $('plannedStatus').textContent=data.meetings.length?'':'Aucune réunion prévue pour le moment.';
     updatePlannedButtons();

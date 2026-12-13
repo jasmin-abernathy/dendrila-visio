@@ -189,6 +189,9 @@ CREATE INDEX IF NOT EXISTS signals_dst ON signals(dst,id);
 CREATE TABLE IF NOT EXISTS recording_rooms(room TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS recorders(peer TEXT PRIMARY KEY REFERENCES peers(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS scheduled_rooms(invite TEXT PRIMARY KEY,host_key TEXT UNIQUE NOT NULL,starts INTEGER NOT NULL,expires INTEGER NOT NULL,recording INTEGER NOT NULL,title TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS schedule_creation_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,created INTEGER NOT NULL,starts INTEGER NOT NULL,source TEXT NOT NULL CHECK(source IN ('android-paired','android-webview','web-password')),fingerprint TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS scheduled_creation_refs(invite TEXT PRIMARY KEY REFERENCES scheduled_rooms(invite) ON DELETE CASCADE,event INTEGER NOT NULL REFERENCES schedule_creation_audit(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS schedule_creation_audit_created ON schedule_creation_audit(created);
 CREATE TABLE IF NOT EXISTS scheduled_access(invite TEXT NOT NULL,code TEXT NOT NULL,peer TEXT REFERENCES peers(id) ON DELETE SET NULL,PRIMARY KEY(invite,code));
 CREATE TABLE IF NOT EXISTS scheduled_manual(invite TEXT NOT NULL,token TEXT NOT NULL,code TEXT NOT NULL,PRIMARY KEY(invite,token));
 CREATE TABLE IF NOT EXISTS scheduled_recipients(invite TEXT NOT NULL REFERENCES scheduled_rooms(invite) ON DELETE CASCADE,email TEXT NOT NULL,code TEXT NOT NULL,sent INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(invite,email));
@@ -209,6 +212,8 @@ CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key
     stmt($db,'DELETE FROM peers WHERE host=0 AND seen<=?',[$now-120]);
     stmt($db,'DELETE FROM signals WHERE created<?',[$now-180]);
     stmt($db,'DELETE FROM scheduled_rooms WHERE expires<=?',[$now]);
+    // Retain creation metadata for pending meetings; otherwise purge after 30 days.
+    stmt($db,'DELETE FROM schedule_creation_audit WHERE created<=? AND NOT EXISTS (SELECT 1 FROM scheduled_creation_refs r WHERE r.event=schedule_creation_audit.id)',[$now-30*86400]);
     $db->exec('DELETE FROM scheduled_access WHERE invite NOT IN (SELECT invite FROM scheduled_rooms UNION SELECT invite FROM rooms)');
     $db->exec('DELETE FROM scheduled_manual WHERE invite NOT IN (SELECT invite FROM scheduled_rooms UNION SELECT invite FROM rooms)');
     stmt($db,'DELETE FROM attempts WHERE until<=?',[$now]);
@@ -313,8 +318,8 @@ CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key
             if(!preg_match('/^Bearer ([a-f0-9]{64})$/D',$auth,$m)||!row($db,'SELECT hash FROM organizer_management WHERE hash=? AND config_key=? AND expires>?',[digest($m[1]),$pairKey,$now]))reject(401,'Session de gestion expirée ou absente. Connectez-vous.');
         }
         if($action==='plannedList'){
-            $items=stmt($db,'SELECT invite AS id,title,starts,expires FROM scheduled_rooms ORDER BY starts,id')->fetchAll(PDO::FETCH_ASSOC);
-            $result=['meetings'=>array_map(static fn($r)=>['id'=>$r['id'],'title'=>$r['title'],'starts'=>(int)$r['starts'],'expires'=>(int)$r['expires'],'canStart'=>$now>=(int)$r['starts']-900],$items),'serverTime'=>$now];
+            $items=stmt($db,'SELECT s.invite AS id,s.title,s.starts,s.expires,a.created,a.source FROM scheduled_rooms s LEFT JOIN scheduled_creation_refs r ON r.invite=s.invite LEFT JOIN schedule_creation_audit a ON a.id=r.event ORDER BY s.starts,id')->fetchAll(PDO::FETCH_ASSOC);
+            $result=['meetings'=>array_map(static fn($r)=>['id'=>$r['id'],'title'=>$r['title'],'starts'=>(int)$r['starts'],'expires'=>(int)$r['expires'],'canStart'=>$now>=(int)$r['starts']-900,'created'=>$r['created']===null?null:(int)$r['created'],'source'=>$r['source']],$items),'serverTime'=>$now];
         }else{
             $id=keyfield($a,'meetingId');$name=namefield($a);
             $planned=row($db,'SELECT * FROM scheduled_rooms WHERE invite=?',[$id]);
@@ -382,6 +387,16 @@ CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key
                 stmt($db,'INSERT INTO scheduled_recipients(invite,email,code) VALUES(?,?,?)',[digest($invite),$email,digest($code)]);
                 $invitations[]=['email'=>$email,'sent'=>false];
             }
+            // Auditable origin, not an HTTP request log: no IP, raw user agent,
+            // organizer credentials, device token/ID, invite, email or plain title.
+            // Paired Android is authenticated by its device token; legacy WebView
+            // detection is only a client hint, never used for authorization.
+            $ua=$_SERVER['HTTP_USER_AGENT']??'';
+            $source=$deviceToken!==''?'android-paired':(stripos($ua,'Android')!==false&&preg_match('/;\s*wv(?:[;) ]|$)/i',$ua)?'android-webview':'web-password');
+            $fingerprint=hash_hmac('sha256','schedule-audit-v1:'.$title."\n".$starts,$config['rate_secret']);
+            stmt($db,'INSERT INTO schedule_creation_audit(created,starts,source,fingerprint) VALUES(?,?,?,?)',[$now,$starts,$source,$fingerprint]);
+            $event=(int)$db->lastInsertId();
+            stmt($db,'INSERT INTO scheduled_creation_refs(invite,event) VALUES(?,?)',[digest($invite),$event]);
             $result=['invite'=>$invite,'hostKey'=>$hostKey,'starts'=>$starts,'title'=>$title,'invitations'=>$invitations];
         } else {
         $room=bin2hex(random_bytes(16)); $invite=secret(); $expires=$now+14400;

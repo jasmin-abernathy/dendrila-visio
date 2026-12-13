@@ -517,6 +517,7 @@ try{
   assert.equal(await host.locator('#pairGenerate').isVisible(),false);
   await host.locator('#showPlanned').click();await visible(host,'#plannedPanel');
   await host.getByText('Réunion de préparation',{exact:true}).waitFor();
+  await host.locator('#plannedList').getByText('web / code organisateur',{exact:false}).waitFor();
   assert.equal(await host.locator('#plannedList button').isDisabled(),true);
   await host.locator('#showDevices').click();await visible(host,'#pairGenerate');
   await host.getByText('Aucun appareil associé.',{exact:true}).waitFor();

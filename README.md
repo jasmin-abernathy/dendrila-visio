@@ -156,3 +156,7 @@ réinitialisations précédentes et redonne priorité à la configuration.
 
 ### Associer Dendrila Visio Android
 Sur la page d’accueil de l’instance, ouvrez « Espace organisateur », connectez-vous et choisissez « Appareils Android ». Le code généré est valable dix minutes et ne peut être échangé qu’une fois. Dans l’APK, ajoutez l’adresse HTTPS et renseignez ce code. Chaque autorisation est révocable depuis le site ; un changement du code organisateur révoque les associations. Les seules autorisations accordées à l’appareil sont la création et la programmation de réunions. Aucun mot de passe organisateur n’est transféré à l’APK par synchronisation.
+
+### Origine des réunions programmées
+
+Dans **Mes réunions prévues**, l’organisateur voit la date de création et le mode d’accès utilisé : appareil Android associé, WebView Android détectée ou connexion par code organisateur. Les anciennes réunions n’ont pas de provenance connue. La trace serveur est conservée tant que la réunion reste programmée, puis supprimée si elle date de plus de 30 jours. Elle contient uniquement les dates, le type d’accès et une empreinte HMAC du titre et de la date programmée, sans mot de passe, jeton, identifiant d’appareil, IP, titre en clair, e-mail ni code d’invitation. L’association entre une réunion programmée et cette trace est automatiquement supprimée lorsque la réunion quitte la programmation. La détection de WebView est indicative, jamais une autorisation.
