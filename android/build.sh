@@ -13,7 +13,7 @@ javac --release 8 -d out/test "$SRC/VaultCrypto.java" "$SRC/InstanceUrl.java" te
 java -cp out/test org.lepotager.dendrila.visio.Smoke
 "$BT/aapt2" compile --dir src/main/res -o out/res.zip
 "$BT/aapt2" link -I "$JAR" --manifest src/main/AndroidManifest.xml -o out/unsigned.apk out/res.zip
-javac -source 8 -target 8 -bootclasspath "$JAR" -d out/classes "$SRC/"*.java
+javac --release 8 -encoding UTF-8 -classpath "$JAR" -d out/classes "$SRC/"*.java
 "$BT/d8" --min-api 26 --lib "$JAR" --output out/dex $(find out/classes -name '*.class')
 zip -q -j -0 out/unsigned.apk out/dex/classes.dex
 "$BT/zipalign" -f 4 out/unsigned.apk out/aligned.apk
