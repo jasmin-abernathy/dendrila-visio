@@ -407,15 +407,15 @@ Object.defineProperty(window,'dendrilaPairDevice',{value:function(token){
   nativeDeviceToken=token;$('password').value='';$('identifier').value='';renderPairedDevice();return true;
 },writable:false,configurable:false});
 function pairingPassword(){return {password:$('password').value,identifier:$('identifier').value.trim()};}
-let pairingBusy=false,pairCodeTimer=0;
-function hidePairCode(){clearTimeout(pairCodeTimer);$('pairCode').hidden=true;$('pairCode').textContent='';}
+let pairingBusy=false,pairCodeTimer=0,shownPairCode='';
+function hidePairCode(){clearTimeout(pairCodeTimer);shownPairCode='';$('pairCode').hidden=true;$('pairCode').textContent='';$('pairCopy').hidden=true;}
 async function managePairing(action,extra={}){
   if(pairingBusy)return;pairingBusy=true;$('pairStatus').textContent='Vérification…';
   try{
     const data=await api(action,{...pairingPassword(),...extra},null);
     if(action==='pairCreate'){
-      hidePairCode();$('pairCode').textContent=data.code+' — valable 10 minutes, une seule utilisation.';$('pairCode').hidden=false;
-      pairCodeTimer=setTimeout(hidePairCode,Math.max(0,data.expires*1000-Date.now()));
+      hidePairCode();shownPairCode=data.code;$('pairCode').textContent=data.code+' — valable 10 minutes, une seule utilisation.';$('pairCode').hidden=false;$('pairCopy').hidden=false;
+      pairCodeTimer=setTimeout(hidePairCode,600000);
       $('pairStatus').textContent='Saisissez le code dans l’application. Ne le communiquez à personne.';
     }else if(action==='pairList'){
       const list=$('pairDevices');list.replaceChildren();
@@ -433,6 +433,7 @@ async function managePairing(action,extra={}){
 }
 $('pairGenerate').addEventListener('click',()=>void managePairing('pairCreate'));
 $('pairList').addEventListener('click',()=>void managePairing('pairList'));
+$('pairCopy').addEventListener('click',async()=>{if(!shownPairCode)return;try{await navigator.clipboard.writeText(shownPairCode);$('pairStatus').textContent='Code copié. Collez-le dans l’application.';}catch{$('pairStatus').textContent='Copiez le code affiché manuellement.';}});
 $('pairManage').addEventListener('toggle',()=>{if(!$('pairManage').open)hidePairCode();});
 function configureLobby(){
   const guest=invitePattern.test(invitation()),reset=invitePattern.test(recoveryToken());

@@ -520,10 +520,10 @@ try{
   await visible(pairedPage,'#pairedDeviceStatus');assert.equal(await pairedPage.locator('#password').isVisible(),false);
   await pairedPage.locator('#name').fill('Android test');await pairedPage.locator('#enter').click();
   await visible(pairedPage,'#meeting');
-  await pairedPage.locator('#leave').click();
+  pairedPage.on('dialog',d=>d.accept());await pairedPage.locator('#leave').click();await visible(pairedPage,'#lobby');
   await pairedPage.close();
   await host.locator('#pairList').click();await host.getByText('Android browser test',{exact:false}).waitFor();
-  host.once('dialog',d=>d.accept());await host.getByRole('button',{name:'Révoquer',exact:true}).click();
+  await host.getByRole('button',{name:'Révoquer',exact:true}).click();
   await host.getByText('Appareil révoqué.',{exact:false}).waitFor();
   assert.deepEqual(errors,[]);
   console.log('Browser smoke: two real WebRTC peers, bidirectional decoded video, explicit sender streams, RTP health, rendering recovery and independent remote audio, bidirectional data channel, media controls, requested microphone echo/noise/gain processing, remote shared-screen pixels and camera restoration, unsupported capture detection, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
