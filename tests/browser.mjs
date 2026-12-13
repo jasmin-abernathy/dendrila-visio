@@ -509,8 +509,14 @@ try{
   await dimensions(guest,'scheduled-lobby');
   // Pairing UI and the app-facing setter: real API, no password in the paired form.
   execFileSync('php',['-r','$d=new PDO("sqlite:".$argv[1]);$d->exec("DELETE FROM attempts");',cfg.database]);
-  await host.goto(origin);await host.locator('#password').fill(password);
-  await host.locator('#pairManage summary').click();
+  await host.goto(origin);assert.equal(await host.locator('#pairGenerate').isVisible(),false);
+  await host.locator('#organizerOpen').click();await visible(host,'#organizerLogin');
+  assert.equal(await host.locator('#pairGenerate').isVisible(),false);
+  await host.locator('#managementPassword').fill(password);
+  await host.locator('#organizerLoginButton').click();await visible(host,'#organizerMenu');
+  assert.equal(await host.locator('#pairGenerate').isVisible(),false);
+  await host.locator('#showDevices').click();await visible(host,'#pairGenerate');
+  await host.getByText('Aucun appareil associé.',{exact:true}).waitFor();
   await host.locator('#pairGenerate').click();await visible(host,'#pairCode');
   const pairingCode=(await host.locator('#pairCode').textContent()).match(/(?:[A-F0-9]{4}-){3}[A-F0-9]{4}/)[0];
   const response=await fetch(origin+'/api',{method:'POST',headers:{'Content-Type':'application/json','Origin':origin},body:JSON.stringify({action:'pairRedeem',code:pairingCode,label:'Android browser test'})});
@@ -525,6 +531,8 @@ try{
   await host.locator('#pairList').click();await host.getByText('Android browser test',{exact:false}).waitFor();
   await host.getByRole('button',{name:'Révoquer',exact:true}).click();
   await host.getByText('Appareil révoqué.',{exact:false}).waitFor();
+  await host.locator('#organizerLogout').click();await visible(host,'#lobby');
+  assert.equal(await host.locator('#pairGenerate').isVisible(),false);
   assert.deepEqual(errors,[]);
   console.log('Browser smoke: two real WebRTC peers, bidirectional decoded video, explicit sender streams, RTP health, rendering recovery and independent remote audio, bidirectional data channel, media controls, requested microphone echo/noise/gain processing, remote shared-screen pixels and camera restoration, unsupported capture detection, local camera recovery, microphone measurement without local audio output, local-only mirror, active-speaker hysteresis, sustained-silence grid transitions, side-by-side and 2x2 geometry, synchronized numbered raised hands, stacked solo/duo/group layouts, camera continuity, room closure, viewport overflow checks OK');
 }catch(e){console.error(serverLog);throw e;}finally{

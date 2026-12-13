@@ -198,7 +198,8 @@ CREATE TABLE IF NOT EXISTS organizer_password(config_key TEXT PRIMARY KEY,hash T
 CREATE TABLE IF NOT EXISTS organizer_recovery(token TEXT PRIMARY KEY,config_key TEXT NOT NULL,expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,until INTEGER NOT NULL,n INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS organizer_pair_codes(hash TEXT PRIMARY KEY,config_key TEXT NOT NULL,expires INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS organizer_devices(id TEXT PRIMARY KEY,hash TEXT UNIQUE NOT NULL,config_key TEXT NOT NULL,label TEXT NOT NULL,created INTEGER NOT NULL);");
+CREATE TABLE IF NOT EXISTS organizer_devices(id TEXT PRIMARY KEY,hash TEXT UNIQUE NOT NULL,config_key TEXT NOT NULL,label TEXT NOT NULL,created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS organizer_management(hash TEXT PRIMARY KEY,config_key TEXT NOT NULL,expires INTEGER NOT NULL);");
     $db->exec('BEGIN IMMEDIATE'); $tx=true;
     $now=time();
     // Expire the entire room if its organizer has been inactive for 120 seconds.
@@ -220,6 +221,7 @@ CREATE TABLE IF NOT EXISTS organizer_devices(id TEXT PRIMARY KEY,hash TEXT UNIQU
     $pairKey=digest($configKey."\n".$effectiveHash);
     stmt($db,'DELETE FROM organizer_pair_codes WHERE expires<=? OR config_key<>?',[$now,$pairKey]);
     stmt($db,'DELETE FROM organizer_devices WHERE config_key<>?',[$pairKey]);
+    stmt($db,'DELETE FROM organizer_management WHERE expires<=? OR config_key<>?',[$now,$pairKey]);
     stmt($db,'DELETE FROM ended_sessions WHERE expires<=?',[$now]);
     // Expiration must survive an invalid/expired poll or join that rolls back the action.
     $db->exec('COMMIT'); $tx=false;
@@ -244,7 +246,7 @@ CREATE TABLE IF NOT EXISTS organizer_devices(id TEXT PRIMARY KEY,hash TEXT UNIQU
         stmt($db,'INSERT INTO organizer_password(config_key,hash) VALUES(?,?) ON CONFLICT(config_key) DO UPDATE SET hash=excluded.hash',[$configKey,password_hash($password,PASSWORD_DEFAULT)]);
         stmt($db,'DELETE FROM organizer_recovery WHERE config_key=?',[$configKey]);
         // Password recovery revokes every outstanding device authorization and pairing code.
-        $db->exec('DELETE FROM organizer_pair_codes; DELETE FROM organizer_devices');
+        $db->exec('DELETE FROM organizer_pair_codes; DELETE FROM organizer_devices; DELETE FROM organizer_management');
         // Reset the normal login throttle only for the browser that completed recovery.
         $bucket=hash_hmac('sha256',$_SERVER['REMOTE_ADDR']??'unknown',$config['rate_secret']);
         stmt($db,'DELETE FROM attempts WHERE bucket=?',[$bucket]);
@@ -269,7 +271,39 @@ CREATE TABLE IF NOT EXISTS organizer_devices(id TEXT PRIMARY KEY,hash TEXT UNIQU
         stmt($db,'INSERT INTO organizer_devices(id,hash,config_key,label,created) VALUES(?,?,?,?,?)',[$deviceId,digest($deviceToken),$pairKey,$label,$now]);
         stmt($db,'DELETE FROM organizer_pair_codes WHERE hash=?',[digest($code)]);
         $result=['deviceToken'=>$deviceToken,'deviceId'=>$deviceId];
-    } elseif (in_array($action,['create','schedule','pairCreate','pairList','pairRevoke'],true)) {
+    } elseif (in_array($action,['pairCreate','pairList','pairRevoke','organizerLogout'],true)) {
+        $effectiveHash=row($db,'SELECT hash FROM organizer_password WHERE config_key=?',[$configKey])['hash']??$config['password_hash'];
+        $pairKey=digest($configKey."\n".$effectiveHash);
+        $auth=$_SERVER['HTTP_AUTHORIZATION']??$_SERVER['REDIRECT_HTTP_AUTHORIZATION']??'';
+        if(!preg_match('/^Bearer ([a-f0-9]{64})$/D',$auth,$m)||!row($db,'SELECT hash FROM organizer_management WHERE hash=? AND config_key=? AND expires>?',[digest($m[1]),$pairKey,$now]))reject(401,'Session de gestion expirée ou absente. Connectez-vous.');
+        $managementHash=digest($m[1]);
+        if($action==='organizerLogout'){
+            stmt($db,'DELETE FROM organizer_management WHERE hash=?',[$managementHash]);
+            $result=['ok'=>true];
+        }else{
+            // Cap management requests separately from password and pairing-code attempts.
+            $bucket=hash_hmac('sha256','management:'.$managementHash,$config['rate_secret']);
+            $lim=row($db,'SELECT n FROM attempts WHERE bucket=?',[$bucket]);
+            if($lim&&(int)$lim['n']>=40)reject(429,'Trop de demandes. Réessayez dans quelques minutes.');
+            stmt($db,'INSERT INTO attempts(bucket,until,n) VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET n=n+1',[$bucket,$now+600]);
+        if($action==='pairCreate'){
+            if((int)row($db,'SELECT COUNT(*) AS n FROM organizer_devices WHERE config_key=?',[$pairKey])['n']>=20)reject(409,'Limite de 20 appareils associés. Révoquez un appareil.');
+            // One active pairing code per organizer, 64 bits of entropy, 10 minutes, single use.
+            $code=strtoupper(bin2hex(random_bytes(8)));
+            stmt($db,'DELETE FROM organizer_pair_codes WHERE config_key=?',[$pairKey]);
+            stmt($db,'INSERT INTO organizer_pair_codes(hash,config_key,expires) VALUES(?,?,?)',[digest($code),$pairKey,$now+600]);
+            $result=['code'=>implode('-',str_split($code,4)),'expires'=>$now+600];
+        }elseif($action==='pairList'){
+            $devices=stmt($db,'SELECT id,label,created FROM organizer_devices WHERE config_key=? ORDER BY created DESC,id',[$pairKey])->fetchAll(PDO::FETCH_ASSOC);
+            $result=['devices'=>$devices];
+        }elseif($action==='pairRevoke'){
+            $deviceId=keyfield($a,'deviceId',32);
+            stmt($db,'DELETE FROM organizer_devices WHERE id=? AND config_key=?',[$deviceId,$pairKey]);
+            $result=['ok'=>true];
+        }
+        }
+    } elseif (in_array($action,['create','schedule','organizerLogin'],true)) {
+
         // Count all organizer attempts; commit before verification so rejected guesses count.
         $bucket=hash_hmac('sha256',$_SERVER['REMOTE_ADDR']??'unknown',$config['rate_secret']);
         $lim=row($db,'SELECT n FROM attempts WHERE bucket=?',[$bucket]);
@@ -288,20 +322,12 @@ CREATE TABLE IF NOT EXISTS organizer_devices(id TEXT PRIMARY KEY,hash TEXT UNIQU
             if (!empty($config['organizer_identifier']) && !hash_equals(strtolower((string)$config['organizer_identifier']),strtolower($identifier))) reject(403,'Identifiant ou code organisateur incorrect.');
             if (!password_verify($password,$effectiveHash)) reject(403,'Code organisateur incorrect.');
         }
-        if($action==='pairCreate'){
-            if((int)row($db,'SELECT COUNT(*) AS n FROM organizer_devices WHERE config_key=?',[$pairKey])['n']>=20)reject(409,'Limite de 20 appareils associés. Révoquez un appareil.');
-            // One active pairing code per organizer, 64 bits of entropy, 10 minutes, single use.
-            $code=strtoupper(bin2hex(random_bytes(8)));
-            stmt($db,'DELETE FROM organizer_pair_codes WHERE config_key=?',[$pairKey]);
-            stmt($db,'INSERT INTO organizer_pair_codes(hash,config_key,expires) VALUES(?,?,?)',[digest($code),$pairKey,$now+600]);
-            $result=['code'=>implode('-',str_split($code,4)),'expires'=>$now+600];
-        }elseif($action==='pairList'){
-            $devices=stmt($db,'SELECT id,label,created FROM organizer_devices WHERE config_key=? ORDER BY created DESC,id',[$pairKey])->fetchAll(PDO::FETCH_ASSOC);
-            $result=['devices'=>$devices];
-        }elseif($action==='pairRevoke'){
-            $deviceId=keyfield($a,'deviceId',32);
-            stmt($db,'DELETE FROM organizer_devices WHERE id=? AND config_key=?',[$deviceId,$pairKey]);
-            $result=['ok'=>true];
+        if($action==='organizerLogin'){
+            // Only the real organizer password can open a management session.
+            if((int)row($db,'SELECT COUNT(*) AS n FROM organizer_management WHERE config_key=?',[$pairKey])['n']>=20)reject(409,'Trop de sessions ouvertes. Réessayez plus tard.');
+            $managementToken=secret();
+            stmt($db,'INSERT INTO organizer_management(hash,config_key,expires) VALUES(?,?,?)',[digest($managementToken),$pairKey,$now+1800]);
+            $result=['managementToken'=>$managementToken,'expiresIn'=>1800];
         }else{
         $name=namefield($a);
         if ((int)$db->query('SELECT COUNT(*) FROM rooms')->fetchColumn()>=100) reject(503,'Capacité de salons atteinte.');

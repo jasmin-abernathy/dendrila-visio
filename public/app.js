@@ -401,18 +401,20 @@ function renderPairedDevice(){
   const paired=!!nativeDeviceToken;$('organizerCredentials').hidden=paired;$('pairedDeviceStatus').hidden=!paired;
   $('identifier').disabled=paired;$('password').disabled=paired;
   $('password').required=!paired&&!invitePattern.test(invitation());
+  $('organizerOpen').hidden=paired||invitePattern.test(invitation())||invitePattern.test(recoveryToken());
 }
 Object.defineProperty(window,'dendrilaPairDevice',{value:function(token){
   if(!/^[a-f0-9]{64}$/.test(token)||location.search||location.hash||$('lobby').hidden)return false;
   nativeDeviceToken=token;$('password').value='';$('identifier').value='';renderPairedDevice();return true;
 },writable:false,configurable:false});
-function pairingPassword(){return {password:$('password').value,identifier:$('identifier').value.trim()};}
 let pairingBusy=false,pairCodeTimer=0,shownPairCode='';
 function hidePairCode(){clearTimeout(pairCodeTimer);shownPairCode='';$('pairCode').hidden=true;$('pairCode').textContent='';$('pairCopy').hidden=true;}
 async function managePairing(action,extra={}){
-  if(pairingBusy)return;pairingBusy=true;$('pairStatus').textContent='Vérification…';
+  if(pairingBusy||!managementToken||$('pairManage').hidden)return;pairingBusy=true;$('pairStatus').textContent='Vérification…';
+  const active=managementToken;
   try{
-    const data=await api(action,{...pairingPassword(),...extra},null);
+    const data=await api(action,extra,active);
+    if(active!==managementToken||$('pairManage').hidden)return;
     if(action==='pairCreate'){
       hidePairCode();shownPairCode=data.code;$('pairCode').textContent=data.code+' — valable 10 minutes, une seule utilisation.';$('pairCode').hidden=false;$('pairCopy').hidden=false;
       pairCodeTimer=setTimeout(hidePairCode,600000);
@@ -429,12 +431,52 @@ async function managePairing(action,extra={}){
     }else{
       $('pairDevices').replaceChildren();$('pairStatus').textContent='Appareil révoqué. Actualisez la liste pour voir les appareils restants.';
     }
-  }catch(e){$('pairStatus').textContent=e.message;}finally{pairingBusy=false;}
+  }catch(e){if(active!==managementToken)return;if(e.status===401){clearManagement();$('managementStatus').textContent='Session expirée. Connectez-vous à nouveau.';}else if(managementToken)$('pairStatus').textContent=e.message;}finally{pairingBusy=false;}
 }
 $('pairGenerate').addEventListener('click',()=>void managePairing('pairCreate'));
 $('pairList').addEventListener('click',()=>void managePairing('pairList'));
 $('pairCopy').addEventListener('click',async()=>{if(!shownPairCode)return;try{await navigator.clipboard.writeText(shownPairCode);$('pairStatus').textContent='Code copié. Collez-le dans l’application.';}catch{$('pairStatus').textContent='Copiez le code affiché manuellement.';}});
-$('pairManage').addEventListener('toggle',()=>{if(!$('pairManage').open)hidePairCode();});
+
+
+// Short-lived management session, kept in memory only. Paired-device credentials cannot manage devices.
+let managementToken='',managementTimer=0,managementEpoch=0;
+function clearManagement(){
+  managementEpoch++;clearTimeout(managementTimer);managementToken='';hidePairCode();
+  $('organizerLogin').hidden=false;$('organizerMenu').hidden=true;$('pairManage').hidden=true;
+  $('showDevices').setAttribute('aria-expanded','false');$('pairDevices').replaceChildren();$('pairStatus').textContent='';
+  $('managementPassword').value='';$('organizerLoginButton').disabled=false;$('managementStatus').textContent='';
+}
+function closeManagementPanel(){
+  const token=managementToken;clearManagement();$('organizerPanel').hidden=true;$('lobby').hidden=false;
+  if(token)void api('organizerLogout',{},token,true).catch(()=>{});
+  $('organizerOpen').focus();
+}
+$('organizerOpen').addEventListener('click',()=>{
+  if(current||nativeDeviceToken)return;
+  stopDeviceTest();$('deviceTest').open=false;clearManagement();$('managementIdentifier').value=$('identifier').value.trim();
+  $('password').value='';$('lobby').hidden=true;$('organizerPanel').hidden=false;$('managementIdentifier').focus();
+});
+$('organizerBack').addEventListener('click',closeManagementPanel);
+$('organizerLogout').addEventListener('click',closeManagementPanel);
+$('organizerLogin').addEventListener('submit',async e=>{
+  e.preventDefault();const epoch=++managementEpoch;$('organizerLoginButton').disabled=true;$('managementStatus').textContent='Connexion…';
+  const fields={identifier:$('managementIdentifier').value.trim(),password:$('managementPassword').value};
+  $('managementPassword').value='';
+  try{
+    const data=await api('organizerLogin',fields,null);
+    if(epoch!==managementEpoch||$('organizerPanel').hidden){if(data.managementToken)void api('organizerLogout',{},data.managementToken,true).catch(()=>{});return;}
+    if(!/^[a-f0-9]{64}$/.test(data.managementToken))throw Error('Réponse de connexion invalide.');
+    managementToken=data.managementToken;$('organizerLogin').hidden=true;$('organizerMenu').hidden=false;
+    managementTimer=setTimeout(()=>{clearManagement();$('managementStatus').textContent='Session expirée. Connectez-vous à nouveau.';},1800000);
+    $('showDevices').focus();
+  }catch(e){if(epoch===managementEpoch)$('managementStatus').textContent=e.message;}
+  finally{if(epoch===managementEpoch)$('organizerLoginButton').disabled=false;}
+});
+$('showDevices').addEventListener('click',()=>{
+  if(!managementToken)return;
+  const opening=$('pairManage').hidden;$('pairManage').hidden=!opening;$('showDevices').setAttribute('aria-expanded',String(opening));
+  if(opening)void managePairing('pairList');else hidePairCode();
+});
 function configureLobby(){
   const guest=invitePattern.test(invitation()),reset=invitePattern.test(recoveryToken());
   $('resetPanel').hidden=!reset;$('entry').hidden=reset;$('recoveryDetails').hidden=guest||reset;
@@ -450,7 +492,7 @@ function configureLobby(){
 }
 configureLobby();
 $('joinForm').addEventListener('submit',e=>{e.preventDefault();try{const u=new URL($('joinLink').value,location.href);const key=new URLSearchParams(u.hash.slice(1)).get('join');if(u.origin!==location.origin||!invitePattern.test(key||''))throw Error();location.hash='join='+key+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('host')||'')?'&host='+new URLSearchParams(u.hash.slice(1)).get('host'):'')+(invitePattern.test(new URLSearchParams(u.hash.slice(1)).get('access')||'')?'&access='+new URLSearchParams(u.hash.slice(1)).get('access'):'');configureLobby();$('name').focus();}catch{error('Lien d’invitation invalide pour ce serveur.');}});
-window.addEventListener('hashchange',()=>{if(!current)configureLobby();});
+window.addEventListener('hashchange',()=>{if(!current){if(!$('organizerPanel').hidden)closeManagementPanel();configureLobby();}});
 $('entry').addEventListener('submit',async e=>{
   e.preventDefault();error('');$('meetingEnded').hidden=true;
   if(!window.isSecureContext||!window.RTCPeerConnection){error('Un navigateur compatible WebRTC et HTTPS est requis.');return;}
