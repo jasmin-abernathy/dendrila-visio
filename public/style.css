@@ -153,3 +153,5 @@ footer a{color:var(--green)}
 .recipientRow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.45rem;padding:.4rem 0;border-bottom:1px solid var(--line)}
 
 #organizerCredentials{display:grid;gap:.5rem}#pairManage button{margin:.25rem 0;max-width:100%;white-space:normal}#pairCode{font-family:ui-monospace,monospace;font-weight:700;overflow-wrap:anywhere}#pairDevices p{display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap}#pairDevices span{min-width:0;overflow-wrap:anywhere}
+
+#organizerOpen{margin:.65rem 0 0} .organizerHead{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}.organizerHead h1{margin:0}.organizerNav{display:flex;gap:.5rem;flex-wrap:wrap;margin:1.1rem 0;padding-bottom:1rem;border-bottom:1px solid var(--line)}.organizerNav button[aria-expanded=true]{background:#d3ebda;border-color:#487e5a}#pairManage h2{margin:1.1rem 0 .5rem}#pairManage h2:first-child{margin-top:0}

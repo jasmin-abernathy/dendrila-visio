@@ -32,10 +32,16 @@ with tempfile.TemporaryDirectory() as d:
             except OSError:time.sleep(.1)
         else:raise RuntimeError('server unavailable')
         auth=dict(identifier=identifier,password=password)
-        api('pairCreate',403,identifier=identifier,password='wrong')
-        api('pairCreate',403,**auth,extra_headers={'Origin':'https://wrong.invalid'})
-        first=api('pairCreate',**auth);assert re.fullmatch(r'(?:[A-F0-9]{4}-){3}[A-F0-9]{4}',first['code'])
-        second=api('pairCreate',**auth);assert first['code']!=second['code']
+        # Management is a real, isolated session; direct password submission to pair endpoints is rejected.
+        api('pairCreate',401,**auth)
+        api('organizerLogin',403,identifier=identifier,password='wrong')
+        api('organizerLogin',403,**auth,extra_headers={'Origin':'https://wrong.invalid'})
+        login=api('organizerLogin',**auth);management=login['managementToken'];assert login['expiresIn']==1800
+        with sqlite3.connect(database) as db:
+            assert db.execute('SELECT hash FROM organizer_management').fetchone()[0]==hashlib.sha256(management.encode()).hexdigest()
+        assert re.fullmatch('[a-f0-9]{64}',management)
+        first=api('pairCreate',token=management);assert re.fullmatch(r'(?:[A-F0-9]{4}-){3}[A-F0-9]{4}',first['code'])
+        second=api('pairCreate',token=management);assert first['code']!=second['code']
         api('pairRedeem',403,code=first['code'],label='Old')
         normalized=second['code'].replace('-','')
         with sqlite3.connect(database) as db:
@@ -47,31 +53,41 @@ with tempfile.TemporaryDirectory() as d:
             assert db.execute('SELECT hash FROM organizer_devices').fetchone()[0]==hashlib.sha256(device.encode()).hexdigest()
             assert db.execute('SELECT count(*) FROM organizer_pair_codes').fetchone()[0]==0
         api('pairRedeem',403,code=second['code'],label='Replay')
-        listed=api('pairList',**auth)
+        listed=api('pairList',token=management)
         assert listed['devices'][0]['id']==device_id and listed['devices'][0]['label']=='Téléphone test' and device not in json.dumps(listed)
-        api('pairCreate',403,deviceToken=device)
+        api('pairCreate',401,token=device)
+        api('organizerLogin',403,deviceToken=device)
+        api('create',403,deviceToken=management,name='Not a device')
         room=api('create',deviceToken=device,name='Paired',recording=False);assert room['host']
         api('close',token=room['token'])
         planned=api('schedule',deviceToken=device,name='Paired',title='Test',starts=int(time.time())+3600,recording=False);assert planned['hostKey']
         reset_attempts()
-        api('pairRevoke',403,deviceToken=device,deviceId=device_id)
-        api('pairRevoke',**auth,deviceId=device_id)
+        api('pairRevoke',401,token=device,deviceId=device_id)
+        api('pairRevoke',token=management,deviceId=device_id)
         api('create',403,deviceToken=device,name='Revoked')
-        assert api('pairList',**auth)['devices']==[]
-        expired=api('pairCreate',**auth)
+        assert api('pairList',token=management)['devices']==[]
+        expired=api('pairCreate',token=management)
         with sqlite3.connect(database) as db:db.execute('UPDATE organizer_pair_codes SET expires=0')
         api('pairRedeem',403,code=expired['code'],label='Expired')
-        pending=api('pairCreate',**auth)
+        pending=api('pairCreate',token=management)
         p2=api('pairRedeem',code=pending['code'],label='Second phone')
-        pending=api('pairCreate',**auth)
+        api('organizerLogout',token=management)
+        api('pairList',401,token=management)
+        management=api('organizerLogin',**auth)['managementToken']
+        with sqlite3.connect(database) as db:db.execute('UPDATE organizer_management SET expires=0')
+        api('pairCreate',401,token=management)
+        management=api('organizerLogin',**auth)['managementToken']
+        pending=api('pairCreate',token=management)
         configure('new-test-only-password')
         reset_attempts()
         api('create',403,deviceToken=p2['deviceToken'],name='Old device')
         api('pairRedeem',403,code=pending['code'],label='Old code')
-        assert api('pairList',identifier=identifier,password='new-test-only-password')['devices']==[]
+        api('pairList',401,token=management)
+        management=api('organizerLogin',identifier=identifier,password='new-test-only-password')['managementToken']
+        assert api('pairList',token=management)['devices']==[]
         reset_attempts()
         for i in range(8):api('pairRedeem',403,code='0'*16,label='Guess')
         api('pairRedeem',429,code='0'*16,label='Guess')
-        print('Pairing: initial/password auth, replacement, expiry, replay, hashed tokens, room and schedule, management isolation, revocation, password change, rate limiting OK')
+        print('Pairing: authenticated management, session expiry/logout, initial/password auth, replacement, expiry, replay, hashed tokens, room and schedule, management isolation, revocation, password change, rate limiting OK')
     finally:
         proc.terminate();proc.wait(timeout=5)
