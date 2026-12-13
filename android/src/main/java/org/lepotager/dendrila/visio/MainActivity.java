@@ -145,6 +145,11 @@ public final class MainActivity extends Activity {
         EditText user=field(content,"Identifiant organisateur (facultatif)","adresse@exemple.fr",p.optString("user"),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         EditText pass=field(content,"Code organisateur (facultatif)","Code de cette instance",p.optString("pass"),secret());
         TextView error=text("",14,0xffa52d2d,false);add(content,error,12);
+        TextView diagnostic=text("",14,MUTED,false);add(content,diagnostic,6);
+        add(content,button("Tester l’adresse",false,()->{
+            try{String base=InstanceUrl.normalize(url.getText().toString());diagnoseAddress(base,diagnostic);}
+            catch(IllegalArgumentException ex){diagnostic.setText("Indiquez une adresse HTTPS valide.");}
+        }),8);
         add(content,button("Enregistrer",true,()->{
             try{
                 String base=InstanceUrl.normalize(url.getText().toString());String n=label.getText().toString().trim();if(n.isEmpty())throw new IllegalArgumentException("Donnez un nom à l’instance.");
@@ -174,29 +179,68 @@ public final class MainActivity extends Activity {
         root.addView(toolbar);
         TextView address=text(p.optString("label")+" · "+URI.create(base).getHost(),12,INK,true);address.setSingleLine(true);address.setPadding(dp(12),dp(5),dp(12),dp(5));root.addView(address);
         ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);root.addView(progress,new LinearLayout.LayoutParams(-1,dp(3)));
+        LinearLayout errorPanel=new LinearLayout(this);errorPanel.setOrientation(LinearLayout.VERTICAL);errorPanel.setPadding(dp(20),dp(20),dp(20),dp(20));ScrollView errorScroll=new ScrollView(this);errorScroll.setFillViewport(true);errorScroll.setVisibility(View.GONE);errorScroll.addView(errorPanel);
+        errorPanel.addView(text("Impossible de charger l’instance",22,INK,true));
+        TextView errorMessage=text("",15,INK,false);add(errorPanel,errorMessage,12);
+        TextView diagnosis=text("",14,MUTED,false);add(errorPanel,diagnosis,8);
+        add(errorPanel,button("Réessayer",true,()->open(p,url)),12);
+        add(errorPanel,button("Tester la connexion Android",false,()->diagnoseAddress(base,diagnosis)),8);
+        add(errorPanel,button("Ouvrir dans le navigateur",false,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(Exception ex){toast("Aucun navigateur disponible.");}}),8);
+        add(errorPanel,text("Les codes restent enregistrés dans le coffre. Ils ne sont pas transmis au navigateur externe.",13,MUTED,false),12);
+        root.addView(errorScroll,new LinearLayout.LayoutParams(-1,0,1));
         web=new WebView(this);web.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);web.setKeepScreenOn(true);
         WebSettings settings=web.getSettings();settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setAllowFileAccessFromFileURLs(false);settings.setAllowUniversalAccessFromFileURLs(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);settings.setSaveFormData(false);settings.setSupportMultipleWindows(false);settings.setJavaScriptCanOpenWindowsAutomatically(false);settings.setSafeBrowsingEnabled(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         web.setWebViewClient(new WebViewClient(){
-            private boolean initialFill=InstanceUrl.lobby(base,url);
-            @Override public void onPageFinished(WebView view,String pageUrl){if(initialFill&&view==web&&InstanceUrl.lobby(base,pageUrl)){initialFill=false;fill(false);}}
+            private boolean initialFill=InstanceUrl.lobby(base,url), failed=false;
+            private void failPage(WebView view,String message){if(view!=web||failed)return;failed=true;view.stopLoading();view.setVisibility(View.GONE);progress.setVisibility(View.GONE);access.setEnabled(false);errorMessage.setText(message);errorScroll.setVisibility(View.VISIBLE);}
+            @Override public void onPageFinished(WebView view,String pageUrl){if(!failed&&initialFill&&view==web&&InstanceUrl.lobby(base,pageUrl)){initialFill=false;fill(false);}}
             @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){
                 if(!request.isForMainFrame())return false;String u=request.getUrl().toString();if(InstanceUrl.inside(base,u))return false;
                 if(request.hasGesture())external(u);else toast("Redirection hors de l’instance bloquée.");return true;
             }
-            @Override public void onPageStarted(WebView view,String u,android.graphics.Bitmap icon){if(!InstanceUrl.inside(base,u)){view.stopLoading();toast("Navigation hors de l’instance bloquée.");}}
-            @Override public void onReceivedSslError(WebView view,SslErrorHandler ssl,SslError error){ssl.cancel();toast("Connexion refusée : certificat HTTPS non valide.");}
-            @Override public void onReceivedError(WebView view,WebResourceRequest req,WebResourceError e){if(req.isForMainFrame())toast("Impossible de joindre l’instance. Vérifiez son adresse ou votre connexion.");}
+            @Override public void onPageStarted(WebView view,String u,android.graphics.Bitmap icon){if(!failed&&!u.startsWith("chrome-error://")&&!InstanceUrl.inside(base,u)){failPage(view,"Navigation hors de l’adresse HTTPS enregistrée bloquée. Vérifiez l’adresse et les redirections de votre serveur.");}}
+            @Override public void onReceivedSslError(WebView view,SslErrorHandler ssl,SslError error){ssl.cancel();failPage(view,"Connexion refusée : certificat HTTPS non valide. Aucun contournement n’est autorisé.");}
+            @Override public void onReceivedError(WebView view,WebResourceRequest req,WebResourceError e){
+                String path=req.getUrl().getPath();boolean essential=path!=null&&(path.endsWith("/app.js")||path.endsWith("/style.css"));
+                if(req.isForMainFrame()||(essential&&InstanceUrl.inside(base,req.getUrl().toString()))){
+                    if(e.getErrorCode()==WebViewClient.ERROR_HOST_LOOKUP)failPage(view,"Android ne parvient pas à résoudre "+URI.create(base).getHost()+" (erreur DNS / ERR_NAME_NOT_RESOLVED). Vérifiez le réseau, le DNS privé ou un éventuel VPN, puis réessayez.");
+                    else failPage(view,"Le serveur ou un fichier indispensable est inaccessible (erreur "+e.getErrorCode()+"). Vérifiez votre connexion et réessayez.");
+                }
+            }
+            @Override public void onReceivedHttpError(WebView view,WebResourceRequest req,WebResourceResponse response){if(req.isForMainFrame())failPage(view,"Le serveur a répondu HTTP "+response.getStatusCode()+". Vérifiez l’adresse et l’état de l’instance.");}
         });
         web.setWebChromeClient(new WebChromeClient(){
-            @Override public void onProgressChanged(WebView v,int newProgress){progress.setProgress(newProgress);progress.setVisibility(newProgress<100?View.VISIBLE:View.GONE);}
+            @Override public void onProgressChanged(WebView v,int newProgress){progress.setProgress(newProgress);progress.setVisibility(errorScroll.getVisibility()==View.VISIBLE?View.GONE:(newProgress<100?View.VISIBLE:View.GONE));}
             @Override public void onPermissionRequest(PermissionRequest request){runOnUiThread(()->askMedia(request,base));}
             @Override public void onPermissionRequestCanceled(PermissionRequest req){if(pendingPermission==req)pendingPermission=null;}
             @Override public boolean onJsAlert(WebView view,String url,String message,JsResult result){new AlertDialog.Builder(MainActivity.this).setTitle("Dendrila Visio").setMessage(message).setPositiveButton("OK",(a,b)->result.confirm()).setOnCancelListener(a->result.cancel()).show();return true;}
         });
         web.setDownloadListener((u,agent,cd,mime,len)->startDownload(u,mime,cd));
         root.addView(web,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);web.loadUrl(url);
+    }
+    private void diagnoseAddress(String base,TextView result){
+        result.setText("Vérification du DNS Android et de la connexion HTTPS…");
+        new Thread(()->{
+            String message;
+            java.net.HttpURLConnection connection=null;
+            try{
+                java.net.InetAddress[] addresses=java.net.InetAddress.getAllByName(URI.create(base).getHost());
+                if(addresses.length==0)throw new java.net.UnknownHostException();
+                connection=(java.net.HttpURLConnection)new java.net.URL(base).openConnection();
+                connection.setConnectTimeout(7000);connection.setReadTimeout(7000);connection.setInstanceFollowRedirects(false);connection.setUseCaches(false);
+                connection.setRequestMethod("GET");
+                int code=connection.getResponseCode();
+                if(code==200)message="DNS Android : OK · HTTPS : OK. Réessayez dans l’application.";
+                else if(code>=300&&code<400)message="DNS Android : OK · le serveur renvoie une redirection (HTTP "+code+"). Vérifiez l’adresse finale HTTPS.";
+                else message="DNS Android : OK · serveur HTTP "+code+". Vérifiez l’instance.";
+            }catch(java.net.UnknownHostException e){message="DNS Android : échec. Vérifiez l’adresse, essayez un autre réseau et contrôlez le DNS privé ou le VPN.";
+            }catch(javax.net.ssl.SSLException e){message="DNS Android résolu, mais le certificat HTTPS n’est pas accepté.";
+            }catch(Exception e){message="La connexion HTTPS a échoué. Vérifiez le réseau ou le serveur.";
+            }finally{if(connection!=null)connection.disconnect();}
+            String feedback=message;runOnUiThread(()->{if(!isDestroyed())result.setText(feedback);});
+        },"instance-diagnostic").start();
     }
     private void fill(){fill(true);}
     private void fill(boolean feedback){
