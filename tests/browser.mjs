@@ -500,7 +500,7 @@ try{
       return Array.from(bytes);
     });
     assert.deepEqual(Buffer.from(nativeBytes),first,'Android-style blob fetch differs from downloaded file');
-    assert.match(await page.locator('#recordFeedback').innerText(),/Enregistrement prêt/);
+    assert.match(await page.locator('#recordFeedback').innerText(),/Enregistrement conservé sur cet appareil/);
     const [again]=await Promise.all([page.waitForEvent('download'),page.locator('#recordFile').click()]);
     assert.deepEqual(readFileSync(await again.path()),first,'Manual download after closure differs from original');
   }
@@ -509,6 +509,27 @@ try{
   assert.equal(await guest.locator('#meetingEnded').innerText(),'L’organisateur a terminé la réunion.');
   assert.equal(await guest.evaluate(()=>location.hash),'');
   assert.equal(await guest.locator('#tiles').getAttribute('data-peer-count'),'0');
+  // Re-enter via a fresh page in the same browser profile. The saved bytes must survive.
+  await guest.reload();
+  await guest.locator('#archiveOpen').click();
+  await guest.locator('#archiveList .archiveItem').waitFor();
+  assert.equal(await guest.locator('#archiveList .archiveItem').count(),1);
+  {
+    const [saved]=await Promise.all([guest.waitForEvent('download'),guest.locator('#archiveList a[download]').click()]);
+    assert.deepEqual(readFileSync(await saved.path()),readFileSync(await recordings[1].path()),'Archived recording changed after reload');
+  }
+  await dimensions(guest,'recording-archive');
+  await guest.locator('#archiveList button.danger').click();
+  await guest.getByText('Aucun enregistrement conservé sur cet appareil.').waitFor();
+  await guest.locator('#archiveClose').click();
+  await guest.reload();await guest.locator('#archiveOpen').click();
+  await guest.getByText('Aucun enregistrement conservé sur cet appareil.').waitFor();
+  await guest.locator('#archiveClose').click();
+  // The other browser profile keeps its own independent archive.
+  await host.locator('#archiveOpen').click();await host.locator('#archiveList .archiveItem').waitFor();
+  assert.equal(await host.locator('#archiveList .archiveItem').count(),1);
+  await host.locator('#archiveClose').click();
+  console.log('Local recording history: persisted byte-identical bytes after reload, deletion persisted and profiles stayed isolated.');
   // A browser with no capture API must not offer a nonfunctional control.
   const unsupported=await contexts[1].newPage();
   await unsupported.addInitScript(()=>{Object.defineProperty(navigator.mediaDevices,'getDisplayMedia',{value:undefined,configurable:true});});
