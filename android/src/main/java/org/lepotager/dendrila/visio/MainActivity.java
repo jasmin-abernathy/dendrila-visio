@@ -110,7 +110,7 @@ public final class MainActivity extends Activity {
             },"vault-unlock").start();
         });
         add(content,go,12);
-        if(!first)add(content,button("Mot de passe oublié ?",false,()->new AlertDialog.Builder(this).setTitle("Réinitialiser le coffre ?").setMessage("Le mot de passe ne peut pas être récupéré. Cette action efface définitivement les profils et codes enregistrés sur cet appareil. Les instances distantes ne sont pas modifiées.").setNegativeButton("Annuler",null).setPositiveButton("Effacer", (d,w)->{if(busy)return;if(prefs.edit().clear().commit())showUnlock();else toast("Impossible d’effacer le coffre.");}).show()),12);
+        if(!first)add(content,button("Mot de passe oublié ?",false,()->new AlertDialog.Builder(this).setTitle("Réinitialiser le coffre ?").setMessage("Le mot de passe ne peut pas être récupéré. Cette action efface définitivement les profils et codes enregistrés sur cet appareil. Les enregistrements locaux de l’application seront également effacés. Les instances distantes ne sont pas modifiées.").setNegativeButton("Annuler",null).setPositiveButton("Effacer", (d,w)->{if(busy)return;if(prefs.edit().clear().commit()){WebStorage.getInstance().deleteAllData();showUnlock();}else toast("Impossible d’effacer le coffre.");}).show()),12);
         add(content,text("Les profils sont chiffrés sur cet appareil. Sans ce mot de passe, vous devrez les reconfigurer.",13,MUTED,false),24);
     }
     private boolean save(JSONArray updated){
@@ -340,7 +340,9 @@ public final class MainActivity extends Activity {
         if(download!=null)download.finish(false);
         if(pendingPermission!=null){pendingPermission.deny();pendingPermission=null;}
         if(web!=null){WebView old=web;web=null;old.stopLoading();old.clearHistory();old.clearFormData();old.clearCache(true);old.removeAllViews();if(old.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)old.getParent()).removeView(old);old.destroy();}
-        WebStorage.getInstance().deleteAllData();CookieManager.getInstance().removeAllCookies(null);selected=null;
+        // Keep origin-isolated IndexedDB so finalized local recordings survive normal exit and vault lock.
+        // The fresh WebView has no previous sessionStorage; cookies and cache are still cleared.
+        CookieManager.getInstance().removeAllCookies(null);selected=null;
     }
     private void startDownload(String url,String mime,String disposition){
         if(web==null||selected==null||download!=null||url==null||!url.startsWith("blob:")||!InstanceUrl.sameOrigin(selected.optString("base"),url.substring(5))){toast("Téléchargement non pris en charge.");return;}

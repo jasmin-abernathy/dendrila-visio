@@ -895,8 +895,8 @@ function bindChannel(p,channel){
 }
 // Peer-only media status and aggregate WebRTC counters. No server telemetry,
  // SDP, addresses, identifiers, credential values or remote device information.
-function metric(report,type,key){
-  const values=[...report.values()].filter(r=>r.type===type&&(r.kind||r.mediaType)==='video'&&Number.isFinite(r[key])).map(r=>r[key]);
+function metric(report,type,key,kind='video'){
+  const values=[...report.values()].filter(r=>r.type===type&&(r.kind||r.mediaType)===kind&&Number.isFinite(r[key])).map(r=>r[key]);
   return values.length?values.reduce((a,b)=>a+b,0):null;
 }
 function candidateKind(report){
@@ -941,6 +941,24 @@ function bindRemoteTrack(p,track,force=false){
   if(track.kind==='video'){player.muted=true;player.defaultMuted=true;player.playsInline=true;}
   void playElement(player);
 }
+function repairRemoteAudio(p){
+  if(p.closed)return false;
+  const track=p.stream.getAudioTracks().find(t=>t.readyState==='live');
+  if(!track)return false;
+  bindRemoteTrack(p,track,true);return true;
+}
+function recoverAudio(p,health,previous,now=performance.now()){
+  const track=p.stream.getAudioTracks().find(t=>t.readyState==='live'&&!t.muted&&t.enabled);
+  const sound=p.tile.sound;
+  const receiving=previous?.audioReceived!=null&&health.audioReceived!=null&&health.audioReceived>previous.audioReceived;
+  const missing=track&&(!sound.srcObject?.getAudioTracks().includes(track)||sound.paused||sound.readyState<2);
+  if(!track||p.pc.connectionState!=='connected'||!missing){p.audioStallSince=null;p.audioRepairAttempts=0;p.audioLastRepair=null;return;}
+  if(!receiving||document.hidden)return;
+  p.audioStallSince??=now;
+  if(now-p.audioStallSince<VIDEO_REPAIR_DELAY||(p.audioRepairAttempts||0)>=VIDEO_REPAIR_MAX)return;
+  if(p.audioLastRepair!=null&&now-p.audioLastRepair<VIDEO_REPAIR_INTERVAL)return;
+  if(repairRemoteAudio(p)){p.audioLastRepair=now;p.audioRepairAttempts=(p.audioRepairAttempts||0)+1;}
+}
 function repairRemoteVideo(p){
   if(p.closed)return false;
   const track=p.stream.getVideoTracks().find(t=>t.readyState==='live');
@@ -977,6 +995,7 @@ function videoReport(){
       +'Images envoyées par l’autre appareil : '+show(r?.sent)+'\n'
       +'Octets vidéo reçus : '+show(h.received)+' · images décodées : '+show(h.decoded)+'\n'
       +'Images présentées : '+show(h.rendered)+' · lecture '+(p.tile.video.paused?'en pause':'active')
+      +'\n'+'Octets audio reçus : '+show(h.audioReceived)+' · lecture du son '+(p.tile.sound.paused?'en pause':'active')
       +(r?.sendProblem||p.sendProblem?' · erreur d’envoi média':'');
   });
   $('videoReport').textContent=lines.join('\n\n')||'Aucun autre participant connecté.';
@@ -988,9 +1007,9 @@ async function inspectVideo(p){
     const report=await p.pc.getStats();
     if(p.closed)return;
     const player=p.tile.video,previous=p.health;
-    const health={sent:metric(report,'outbound-rtp','framesEncoded'),received:metric(report,'inbound-rtp','bytesReceived'),decoded:metric(report,'inbound-rtp','framesDecoded'),rendered:player.getVideoPlaybackQuality?.().totalVideoFrames??null,route:candidateKind(report)};
+    const health={sent:metric(report,'outbound-rtp','framesEncoded'),received:metric(report,'inbound-rtp','bytesReceived'),decoded:metric(report,'inbound-rtp','framesDecoded'),rendered:player.getVideoPlaybackQuality?.().totalVideoFrames??null,audioReceived:metric(report,'inbound-rtp','bytesReceived','audio'),route:candidateKind(report)};
     p.health=health;
-    recoverVideo(p,health,previous);
+    recoverVideo(p,health,previous);recoverAudio(p,health,previous);
     if(p.pc.connectionState==='connected'){
       const label=p.remoteMedia?.video===false?'Caméra coupée':
         (p.remoteMedia?.video===true&&!player.videoWidth?'Image en attente':'Connecté');
@@ -1010,6 +1029,11 @@ function startVideoHealth(){
 function stopVideoHealth(){clearInterval(videoHealthTimer);videoHealthTimer=0;$('videoReport').textContent='Aucun autre participant connecté.';$('videoHelp').open=false;}
 $('repairVideo').onclick=()=>{
   for(const p of peers.values()){p.videoRepairAttempts=0;p.videoStallSince=null;p.videoLastRepair=null;repairRemoteVideo(p);void inspectVideo(p);}
+  resumeRemoteMedia();
+};
+$('repairAudio').onclick=()=>{
+  prepareAudioContext();
+  for(const p of peers.values()){p.audioRepairAttempts=0;p.audioStallSince=null;p.audioLastRepair=null;repairRemoteAudio(p);}
   resumeRemoteMedia();
 };
 function iceUfrag(sdp){return sdp?.match(/^a=ice-ufrag:([^\r\n]+)$/m)?.[1]??null;}
@@ -1131,7 +1155,7 @@ function createPeer(info){
   pc.oniceconnectionstatechange=()=>{watchPeerNetwork(p);refreshNetworkHelp();};
   pc.onconnectionstatechange=()=>{
     if(pc.connectionState==='connected'){
-      p.tile.state.textContent='Connecté';
+      p.tile.state.textContent='Connecté';playPeer(p);
       p.queue=p.queue.then(()=>tuneVideoSender(p)).catch(()=>{});
     }
     watchPeerNetwork(p);refreshNetworkHelp();
@@ -1322,7 +1346,85 @@ $('leave').onclick=()=>void leave();
 // The server closes the room when the organizer has been absent for 120 seconds.
 
 // Local recording: the signalling server only receives the recording status.
-let capture=null,recordPending=false;
+let capture=null,recordPending=false,recordFinalizing=false,lastArchiveId=null;
+let archiveDbPromise=null,archiveEpoch=0;
+const archiveUrls=new Map();
+function archiveDb(){
+  if(!archiveDbPromise){
+    archiveDbPromise=new Promise((resolve,reject)=>{
+      if(!window.indexedDB){reject(Error('Stockage local indisponible.'));return;}
+      const req=indexedDB.open('dendrila-visio-recordings',1);
+      req.onupgradeneeded=()=>{req.result.createObjectStore('recordings',{keyPath:'id'});};
+      req.onerror=()=>reject(req.error);
+      req.onblocked=()=>reject(Error('Stockage local occupé.'));
+      req.onsuccess=()=>{
+        const db=req.result;
+        db.onversionchange=()=>{db.close();archiveDbPromise=null;};
+        resolve(db);
+      };
+    }).catch(e=>{archiveDbPromise=null;throw e;});
+  }
+  return archiveDbPromise;
+}
+async function archiveAction(mode,action){
+  const db=await archiveDb();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('recordings',mode);
+    let result;
+    try{
+      const req=action(tx.objectStore('recordings'));
+      req.onsuccess=()=>{result=req.result;};
+      tx.oncomplete=()=>resolve(result);
+      tx.onabort=()=>reject(tx.error||Error('Stockage interrompu.'));
+      tx.onerror=()=>reject(tx.error||req.error);
+    }catch(e){tx.abort();reject(e);}
+  });
+}
+function archiveSize(bytes){return bytes>=1024*1024?(bytes/(1024*1024)).toFixed(1)+' Mio':Math.max(1,Math.round(bytes/1024))+' Kio';}
+function archiveDate(ms){return new Date(ms).toLocaleString();}
+async function showArchive(){
+  const panel=$('archivePanel');
+  if(!panel.open)panel.showModal();
+  const epoch=++archiveEpoch,list=$('archiveList'),status=$('archiveStatus');
+  list.replaceChildren();status.textContent='Chargement…';
+  try{
+    const entries=await archiveAction('readonly',store=>store.getAll());
+    if(epoch!==archiveEpoch||!panel.open)return;
+    entries.sort((a,b)=>b.created-a.created);
+    status.textContent=entries.length?'':'Aucun enregistrement conservé sur cet appareil.';
+    for(const entry of entries){
+      if(!entry.blob?.size)continue;
+      let url=archiveUrls.get(entry.id);
+      if(!url){url=URL.createObjectURL(entry.blob);archiveUrls.set(entry.id,url);}
+      const card=document.createElement('article');card.className='archiveItem';
+      const title=document.createElement('strong');title.textContent='Réunion du '+archiveDate(entry.created);
+      const details=document.createElement('p');details.className='muted';details.textContent=archiveSize(entry.blob.size)+' · '+(entry.blob.type.includes('mp4')?'MP4':'WebM');
+      const actions=document.createElement('div');actions.className='archiveActions';
+      const link=document.createElement('a');link.href=url;link.download=entry.filename;link.textContent='Télécharger';
+      const del=document.createElement('button');del.type='button';del.className='danger';del.textContent='Supprimer';
+      del.onclick=async()=>{
+        if(!confirm('Supprimer cet enregistrement de cet appareil ? Les copies téléchargées ne seront pas supprimées.'))return;
+        del.disabled=true;
+        try{
+          await archiveAction('readwrite',store=>store.delete(entry.id));
+          URL.revokeObjectURL(url);archiveUrls.delete(entry.id);
+          if(lastArchiveId===entry.id){
+            const last=$('recordFile');if(last.href.startsWith('blob:'))URL.revokeObjectURL(last.href);
+            last.removeAttribute('href');$('recordDownload').hidden=true;lastArchiveId=null;recordFeedback('Enregistrement supprimé de l’historique local.');
+          }
+          await showArchive();
+        }catch(e){status.textContent='Impossible de supprimer cet enregistrement.';del.disabled=false;}
+      };
+      actions.append(link,del);card.append(title,details,actions);list.append(card);
+    }
+  }catch(e){if(epoch===archiveEpoch)status.textContent='Historique local indisponible sur cet appareil.';}
+}
+$('archiveOpen').onclick=()=>void showArchive();
+$('archiveAfter').onclick=()=>void showArchive();
+$('archiveClose').onclick=()=>$('archivePanel').close();
+$('archivePanel').addEventListener('close',()=>{archiveEpoch++;});
+window.addEventListener('beforeunload',e=>{if(capture||recordFinalizing){e.preventDefault();e.returnValue='';}});
+function recordFeedback(message){$('recordFeedback').textContent=message;$('recordFeedback').hidden=!message;}
 function recordingSupported(){
   return typeof MediaRecorder==='function'&&typeof HTMLCanvasElement.prototype.captureStream==='function'&&Boolean(window.AudioContext||window.webkitAudioContext);
 }
@@ -1336,7 +1438,7 @@ function updateRecording(data){
 }
 function stopRecording(notify=true){
   const r=capture;if(!r)return;
-  capture=null;clearInterval(r.timer);
+  capture=null;clearInterval(r.timer);recordFinalizing=true;$('record').disabled=true;recordFeedback('Finalisation de l’enregistrement…');
   $('record').textContent='Enregistrer';$('record').setAttribute('aria-pressed','false');
   if(r.recorder.state!=='inactive')r.recorder.stop();
   if(notify&&current===r.session)void api('record',{active:false},r.session.token).catch(()=>{});
@@ -1372,13 +1474,23 @@ function startLocalCapture(session,ctx){
     if(e.data.size){r.chunks.push(e.data);r.bytes+=e.data.size;}
     if(r.bytes>=500*1024*1024&&capture===r){stopRecording();mediaError('Limite de 500 Mio atteinte : votre fichier est prêt à être téléchargé.');}
   };
-  recorder.onstop=()=>{
+  recorder.onstop=async()=>{
     clearInterval(r.timer);for(const n of nodes.values())n.disconnect();stream.getTracks().forEach(t=>t.stop());void ctx.close().catch(()=>{});
-    if(!r.chunks.length)return;
+    if(!r.bytes){recordFinalizing=false;$('record').disabled=false;recordFeedback('L’enregistrement ne contient aucune donnée. Aucun nouveau fichier n’a été créé.');return;}
     const type=recorder.mimeType||r.chunks[0].type||'video/webm',blob=new Blob(r.chunks,{type});
     const link=$('recordFile');if(link.href.startsWith('blob:'))URL.revokeObjectURL(link.href);
     link.href=URL.createObjectURL(blob);link.download='dendrila-visio-'+new Date().toISOString().replace(/[:.]/g,'-')+(type.includes('mp4')?'.mp4':'.webm');
-    $('recordDownload').hidden=false;link.click();
+    $('recordDownload').hidden=false;lastArchiveId=null;
+    const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join(''),created=Date.now();
+    try{
+      await archiveAction('readwrite',store=>store.add({id,created,filename:link.download,blob}));
+      lastArchiveId=id;recordFeedback('Enregistrement conservé sur cet appareil ('+archiveSize(blob.size)+'). Retrouvez-le dans Mes enregistrements.');
+      if($('archivePanel').open)void showArchive();
+    }catch(e){
+      recordFeedback('Enregistrement prêt ('+archiveSize(blob.size)+'), mais impossible de le conserver dans l’historique local. Téléchargez-le avant de fermer cette page.');
+    }finally{
+      recordFinalizing=false;$('record').disabled=false;link.click();
+    }
   };
   recorder.onerror=()=>{mediaError('L’enregistrement a été interrompu.');if(capture===r)stopRecording();};
   draw();recorder.start(1000);r.timer=setInterval(draw,1000/15);capture=r;
@@ -1386,16 +1498,17 @@ function startLocalCapture(session,ctx){
   $('recordNotice').hidden=false;$('recordNotice').textContent='● Votre enregistrement local est en cours.';
 }
 $('record').onclick=async()=>{
-  if(recordPending||!current?.recording)return;
+  if(recordPending||recordFinalizing||!current?.recording)return;
   if(capture){stopRecording();return;}
-  if(!confirm('Enregistrer les flux reçus et votre micro sur cet appareil ? Informez les participants et assurez-vous de leur accord. Le fichier ne sera pas envoyé au serveur.'))return;
-  if(!$('recordDownload').hidden&&!confirm('Le prochain fichier remplacera le lien de téléchargement précédent. Avez-vous sauvegardé ce fichier ?'))return;
+  if(!confirm('Enregistrer les flux reçus et votre micro et les conserver sur cet appareil ? Informez les participants et assurez-vous de leur accord. Le fichier ne sera pas envoyé au serveur.'))return;
+  if(navigator.storage?.persist)void navigator.storage.persist().catch(()=>{});
+  if(!$('recordDownload').hidden&&!lastArchiveId&&!confirm('Le prochain fichier remplacera le lien de téléchargement précédent. Avez-vous sauvegardé ce fichier ?'))return;
   const session=current;recordPending=true;$('record').disabled=true;let ctx;
   try{
     ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
     await api('record',{active:true},session.token);
     if(current!==session)throw Error('Réunion terminée.');
-    startLocalCapture(session,ctx);
+    startLocalCapture(session,ctx);recordFeedback('');
   }catch(e){if(ctx)void ctx.close().catch(()=>{});if(current===session){void api('record',{active:false},session.token).catch(()=>{});mediaError(e.message||'Enregistrement indisponible.');}}
   finally{recordPending=false;$('record').disabled=false;}
 };

@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as d:
     env=dict(os.environ,DENDRILA_VISIO_CONFIG=str(p/'config.php'))
     mailbox=p/'mailbox';mailbox.mkdir()
     sendmail=p/'sendmail';sendmail.write_text('#!/bin/sh\ncat > "$(mktemp '+str(mailbox)+'/message.XXXXXX)"\n');sendmail.chmod(0o700)
-    server=subprocess.Popen(['php','-d','sendmail_path='+str(sendmail),'-S',f'127.0.0.1:{port}','-t',str(ROOT/'public'),str(ROOT/'tests/router.php')],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    server=subprocess.Popen(['php','-d','opcache.enable=0','-d','opcache.enable_cli=0','-d','sendmail_path='+str(sendmail),'-S',f'127.0.0.1:{port}','-t',str(ROOT/'public'),str(ROOT/'tests/router.php')],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def call(action, expected=200, token=None, extra_headers=None, **fields):
         headers={'Content-Type':'application/json','Origin':origin}
         if token: headers['Authorization']='Bearer '+token
@@ -156,7 +156,7 @@ with tempfile.TemporaryDirectory() as d:
         cfg.update(max_participants=8,turn_provider='coturn',coturn={'urls':['turn:turn.example.invalid:3478?transport=udp'],'shared_secret':shared})
         configure()
         group=call('create',name='Group',password=pwd)
-        assert group['maxParticipants']==8 and group['turnStatus']=='ready'
+        assert group['maxParticipants']==8 and group['turnStatus']=='ready', (group.get('maxParticipants'),group.get('turnStatus'))
         guests=[call('join',name='Guest '+str(i),invite=group['invite']) for i in range(7)]
         assert call('poll',token=group['token'])['maxParticipants']==8
         assert len(call('poll',token=group['token'])['peers'])==8

@@ -130,9 +130,18 @@ Chaque participant compatible peut démarrer et arrêter sa propre capture aprè
 avoir informé les autres et obtenu leur accord. Le salon affiche qui enregistre.
 Les flux reçus (selon la qualité de connexion choisie), le micro local et les
 images disponibles, partage d'écran compris, sont composés dans le navigateur.
-Le fichier WebM ou MP4 selon le navigateur est téléchargé à l'arrêt ou à la
-fermeture du salon. Il n'est jamais envoyé au serveur. Un lien de téléchargement
-reste disponible tant que la page reste ouverte. La capture utilise de la
+Le fichier WebM ou MP4 selon le navigateur est proposé à l'arrêt ou à la
+fermeture du salon. Il n'est jamais envoyé au serveur. Une copie est conservée
+dans l'historique « Mes enregistrements » (IndexedDB, isolé par origine et
+appareil) ; le téléchargement et la suppression restent disponibles après
+rechargement. Un lien de secours reste disponible tant que la page ouverte
+conserve le fichier si le stockage échoue. Exportez les enregistrements
+importants : le navigateur ou Android peuvent effacer les données locales,
+et la désinstallation ou la réinitialisation du coffre les supprime. Sur Android, sélectionner
+un emplacement dans le sélecteur de fichiers puis attendre la confirmation
+de l'application. Le message de finalisation indique si un fichier non vide est
+prêt. La CSP autorise la lecture des URL blob locales par le client Android,
+sans autoriser de nouvelle origine réseau. La capture utilise de la
 mémoire locale et s'arrête à environ 500 Mio ; évitez de fermer l'onglet ou
 de mettre la page en arrière-plan pendant la capture. L'interdiction de
 l'enregistrement intégré ne bloque pas les outils externes de capture.
