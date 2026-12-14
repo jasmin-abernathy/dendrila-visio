@@ -12,7 +12,7 @@ Header always set Referrer-Policy "no-referrer"
 Header always set X-Frame-Options "DENY"
 Header always set X-Robots-Tag "noindex, nofollow"
 Header always set Permissions-Policy "camera=(self), microphone=(self), display-capture=(self)"
-Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' blob:; media-src 'self' blob:; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 </IfModule>
 <Files "api.php">
     <IfModule mod_headers.c>

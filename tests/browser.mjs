@@ -47,7 +47,9 @@ try{
       }
     }
   }
-  await host.goto(origin,{waitUntil:'domcontentloaded'});await dimensions(host,'lobby');
+  const lobbyResponse=await host.goto(origin,{waitUntil:'domcontentloaded'});
+  assert.match(lobbyResponse.headers()['content-security-policy'],/connect-src 'self' blob:/);
+  await dimensions(host,'lobby');
   await host.locator('#deviceTest summary').click();
   await host.locator('#testCam').click();
   await host.locator('#testMic').click();
@@ -200,6 +202,9 @@ try{
   await host.locator('#play').click();
   await host.waitForFunction(()=>[...peers.values()].every(p=>!p.tile.sound.paused&&p.tile.sound.srcObject.getAudioTracks().length===1&&p.tile.sound.srcObject.getVideoTracks().length===0),{},{timeout:15000});
   await host.locator('#play').waitFor({state:'hidden',timeout:15000});
+  // Reconstruct a lost sound binding without touching the peer connection or video.
+  await host.evaluate(()=>{const p=[...peers.values()][0];window.audioRepairPeer=p.pc;p.tile.sound.srcObject=null;});
+  await host.waitForFunction(()=>{const p=[...peers.values()][0];return p.pc===window.audioRepairPeer&&p.tile.sound.srcObject?.getAudioTracks().length===1&&!p.tile.sound.paused;},{},{timeout:20000});
   // Real sender stream associations and bidirectional aggregate RTP health.
   for(const page of [host,guest]){
     await page.waitForFunction(()=>[...peers.values()].every(p=>p.remoteMedia?.video===true&&p.health?.decoded>0&&p.health?.sent>0&&p.remoteMedia.sent>0),{},{timeout:20000});
@@ -460,6 +465,16 @@ try{
   assert.equal(await host.locator('#leave').innerText(),'Terminer pour tout le monde');
   assert.equal(await host.getByRole('button',{name:'Fermer le salon',exact:true}).count(),0);
   host.on('dialog',d=>d.accept());guest.on('dialog',d=>d.accept());
+  // A third real client starts with its mic off, then enables it after negotiation.
+  const thirdContext=await browser.newContext({permissions:['camera','microphone']});
+  const third=await thirdContext.newPage();third.on('pageerror',e=>errors.push(String(e)));
+  await third.goto(host.url());await third.locator('#name').fill('Troisième participant');await third.locator('#enter').click();await visible(third,'#meeting');
+  for(const page of [host,guest,third])await page.waitForFunction(()=>peers.size===2&&[...peers.values()].every(p=>p.pc.connectionState==='connected'),{},{timeout:30000});
+  await third.locator('#mic').click();
+  for(const page of [host,guest])await page.waitForFunction(()=>[...peers.values()].some(p=>p.info.name==='Troisième participant'&&p.health?.audioReceived>0&&p.tile.sound.srcObject?.getAudioTracks().some(t=>!t.muted)&&!p.tile.sound.paused),{},{timeout:30000});
+  await third.locator('#leave').click();await visible(third,'#lobby');await thirdContext.close();
+  for(const page of [host,guest])await page.waitForFunction(()=>peers.size===1,{},{timeout:20000});
+  console.log('Three live clients: delayed third microphone reached both existing participants.');
   // Keep both recordings running when the host closes the room.
   for(const page of [host,guest]){
     await page.locator('#cam').click();await page.locator('#mic').click();
@@ -476,6 +491,16 @@ try{
     assert.match(recordings[index].suggestedFilename(),/\.(webm|mp4)$/);
     const first=readFileSync(await recordings[index].path());
     assert(first.length>1024,'Recording file was empty or truncated');
+    // Android WebView retrieves this exact URL using fetch and reads Blob slices.
+    // The production CSP used by the router must allow this, not just anchor clicks.
+    const nativeBytes=await page.evaluate(async()=>{
+      const url=document.getElementById('recordFile').href;
+      const res=await fetch(url);if(!res.ok)throw Error('Blob fetch failed');
+      const blob=await res.blob();const bytes=new Uint8Array(await blob.arrayBuffer());
+      return Array.from(bytes);
+    });
+    assert.deepEqual(Buffer.from(nativeBytes),first,'Android-style blob fetch differs from downloaded file');
+    assert.match(await page.locator('#recordFeedback').innerText(),/Enregistrement prêt/);
     const [again]=await Promise.all([page.waitForEvent('download'),page.locator('#recordFile').click()]);
     assert.deepEqual(readFileSync(await again.path()),first,'Manual download after closure differs from original');
   }

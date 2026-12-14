@@ -895,8 +895,8 @@ function bindChannel(p,channel){
 }
 // Peer-only media status and aggregate WebRTC counters. No server telemetry,
  // SDP, addresses, identifiers, credential values or remote device information.
-function metric(report,type,key){
-  const values=[...report.values()].filter(r=>r.type===type&&(r.kind||r.mediaType)==='video'&&Number.isFinite(r[key])).map(r=>r[key]);
+function metric(report,type,key,kind='video'){
+  const values=[...report.values()].filter(r=>r.type===type&&(r.kind||r.mediaType)===kind&&Number.isFinite(r[key])).map(r=>r[key]);
   return values.length?values.reduce((a,b)=>a+b,0):null;
 }
 function candidateKind(report){
@@ -941,6 +941,24 @@ function bindRemoteTrack(p,track,force=false){
   if(track.kind==='video'){player.muted=true;player.defaultMuted=true;player.playsInline=true;}
   void playElement(player);
 }
+function repairRemoteAudio(p){
+  if(p.closed)return false;
+  const track=p.stream.getAudioTracks().find(t=>t.readyState==='live');
+  if(!track)return false;
+  bindRemoteTrack(p,track,true);return true;
+}
+function recoverAudio(p,health,previous,now=performance.now()){
+  const track=p.stream.getAudioTracks().find(t=>t.readyState==='live'&&!t.muted&&t.enabled);
+  const sound=p.tile.sound;
+  const receiving=previous?.audioReceived!=null&&health.audioReceived!=null&&health.audioReceived>previous.audioReceived;
+  const missing=track&&(!sound.srcObject?.getAudioTracks().includes(track)||sound.paused||sound.readyState<2);
+  if(!track||p.pc.connectionState!=='connected'||!missing){p.audioStallSince=null;p.audioRepairAttempts=0;p.audioLastRepair=null;return;}
+  if(!receiving||document.hidden)return;
+  p.audioStallSince??=now;
+  if(now-p.audioStallSince<VIDEO_REPAIR_DELAY||(p.audioRepairAttempts||0)>=VIDEO_REPAIR_MAX)return;
+  if(p.audioLastRepair!=null&&now-p.audioLastRepair<VIDEO_REPAIR_INTERVAL)return;
+  if(repairRemoteAudio(p)){p.audioLastRepair=now;p.audioRepairAttempts=(p.audioRepairAttempts||0)+1;}
+}
 function repairRemoteVideo(p){
   if(p.closed)return false;
   const track=p.stream.getVideoTracks().find(t=>t.readyState==='live');
@@ -977,6 +995,7 @@ function videoReport(){
       +'Images envoyées par l’autre appareil : '+show(r?.sent)+'\n'
       +'Octets vidéo reçus : '+show(h.received)+' · images décodées : '+show(h.decoded)+'\n'
       +'Images présentées : '+show(h.rendered)+' · lecture '+(p.tile.video.paused?'en pause':'active')
+      +'\n'+'Octets audio reçus : '+show(h.audioReceived)+' · lecture du son '+(p.tile.sound.paused?'en pause':'active')
       +(r?.sendProblem||p.sendProblem?' · erreur d’envoi média':'');
   });
   $('videoReport').textContent=lines.join('\n\n')||'Aucun autre participant connecté.';
@@ -988,9 +1007,9 @@ async function inspectVideo(p){
     const report=await p.pc.getStats();
     if(p.closed)return;
     const player=p.tile.video,previous=p.health;
-    const health={sent:metric(report,'outbound-rtp','framesEncoded'),received:metric(report,'inbound-rtp','bytesReceived'),decoded:metric(report,'inbound-rtp','framesDecoded'),rendered:player.getVideoPlaybackQuality?.().totalVideoFrames??null,route:candidateKind(report)};
+    const health={sent:metric(report,'outbound-rtp','framesEncoded'),received:metric(report,'inbound-rtp','bytesReceived'),decoded:metric(report,'inbound-rtp','framesDecoded'),rendered:player.getVideoPlaybackQuality?.().totalVideoFrames??null,audioReceived:metric(report,'inbound-rtp','bytesReceived','audio'),route:candidateKind(report)};
     p.health=health;
-    recoverVideo(p,health,previous);
+    recoverVideo(p,health,previous);recoverAudio(p,health,previous);
     if(p.pc.connectionState==='connected'){
       const label=p.remoteMedia?.video===false?'Caméra coupée':
         (p.remoteMedia?.video===true&&!player.videoWidth?'Image en attente':'Connecté');
@@ -1010,6 +1029,11 @@ function startVideoHealth(){
 function stopVideoHealth(){clearInterval(videoHealthTimer);videoHealthTimer=0;$('videoReport').textContent='Aucun autre participant connecté.';$('videoHelp').open=false;}
 $('repairVideo').onclick=()=>{
   for(const p of peers.values()){p.videoRepairAttempts=0;p.videoStallSince=null;p.videoLastRepair=null;repairRemoteVideo(p);void inspectVideo(p);}
+  resumeRemoteMedia();
+};
+$('repairAudio').onclick=()=>{
+  prepareAudioContext();
+  for(const p of peers.values()){p.audioRepairAttempts=0;p.audioStallSince=null;p.audioLastRepair=null;repairRemoteAudio(p);}
   resumeRemoteMedia();
 };
 function iceUfrag(sdp){return sdp?.match(/^a=ice-ufrag:([^\r\n]+)$/m)?.[1]??null;}
@@ -1131,7 +1155,7 @@ function createPeer(info){
   pc.oniceconnectionstatechange=()=>{watchPeerNetwork(p);refreshNetworkHelp();};
   pc.onconnectionstatechange=()=>{
     if(pc.connectionState==='connected'){
-      p.tile.state.textContent='Connecté';
+      p.tile.state.textContent='Connecté';playPeer(p);
       p.queue=p.queue.then(()=>tuneVideoSender(p)).catch(()=>{});
     }
     watchPeerNetwork(p);refreshNetworkHelp();
@@ -1322,7 +1346,8 @@ $('leave').onclick=()=>void leave();
 // The server closes the room when the organizer has been absent for 120 seconds.
 
 // Local recording: the signalling server only receives the recording status.
-let capture=null,recordPending=false;
+let capture=null,recordPending=false,recordFinalizing=false;
+function recordFeedback(message){$('recordFeedback').textContent=message;$('recordFeedback').hidden=!message;}
 function recordingSupported(){
   return typeof MediaRecorder==='function'&&typeof HTMLCanvasElement.prototype.captureStream==='function'&&Boolean(window.AudioContext||window.webkitAudioContext);
 }
@@ -1336,7 +1361,7 @@ function updateRecording(data){
 }
 function stopRecording(notify=true){
   const r=capture;if(!r)return;
-  capture=null;clearInterval(r.timer);
+  capture=null;clearInterval(r.timer);recordFinalizing=true;$('record').disabled=true;recordFeedback('Finalisation de l’enregistrement…');
   $('record').textContent='Enregistrer';$('record').setAttribute('aria-pressed','false');
   if(r.recorder.state!=='inactive')r.recorder.stop();
   if(notify&&current===r.session)void api('record',{active:false},r.session.token).catch(()=>{});
@@ -1374,11 +1399,14 @@ function startLocalCapture(session,ctx){
   };
   recorder.onstop=()=>{
     clearInterval(r.timer);for(const n of nodes.values())n.disconnect();stream.getTracks().forEach(t=>t.stop());void ctx.close().catch(()=>{});
-    if(!r.chunks.length)return;
+    recordFinalizing=false;$('record').disabled=false;
+    if(!r.bytes){recordFeedback('L’enregistrement ne contient aucune donnée. Aucun nouveau fichier n’a été créé.');return;}
     const type=recorder.mimeType||r.chunks[0].type||'video/webm',blob=new Blob(r.chunks,{type});
     const link=$('recordFile');if(link.href.startsWith('blob:'))URL.revokeObjectURL(link.href);
     link.href=URL.createObjectURL(blob);link.download='dendrila-visio-'+new Date().toISOString().replace(/[:.]/g,'-')+(type.includes('mp4')?'.mp4':'.webm');
-    $('recordDownload').hidden=false;link.click();
+    $('recordDownload').hidden=false;
+    recordFeedback('Enregistrement prêt ('+Math.max(1,Math.round(blob.size/1024))+' Kio). Sauvegardez le fichier avant de fermer cette page.');
+    link.click();
   };
   recorder.onerror=()=>{mediaError('L’enregistrement a été interrompu.');if(capture===r)stopRecording();};
   draw();recorder.start(1000);r.timer=setInterval(draw,1000/15);capture=r;
@@ -1386,7 +1414,7 @@ function startLocalCapture(session,ctx){
   $('recordNotice').hidden=false;$('recordNotice').textContent='● Votre enregistrement local est en cours.';
 }
 $('record').onclick=async()=>{
-  if(recordPending||!current?.recording)return;
+  if(recordPending||recordFinalizing||!current?.recording)return;
   if(capture){stopRecording();return;}
   if(!confirm('Enregistrer les flux reçus et votre micro sur cet appareil ? Informez les participants et assurez-vous de leur accord. Le fichier ne sera pas envoyé au serveur.'))return;
   if(!$('recordDownload').hidden&&!confirm('Le prochain fichier remplacera le lien de téléchargement précédent. Avez-vous sauvegardé ce fichier ?'))return;
@@ -1395,7 +1423,7 @@ $('record').onclick=async()=>{
     ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
     await api('record',{active:true},session.token);
     if(current!==session)throw Error('Réunion terminée.');
-    startLocalCapture(session,ctx);
+    startLocalCapture(session,ctx);recordFeedback('');
   }catch(e){if(ctx)void ctx.close().catch(()=>{});if(current===session){void api('record',{active:false},session.token).catch(()=>{});mediaError(e.message||'Enregistrement indisponible.');}}
   finally{recordPending=false;$('record').disabled=false;}
 };

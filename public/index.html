@@ -8,7 +8,7 @@
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
 <link rel="stylesheet" href="style.css?v=0.1.0-management1">
-<script src="app.js?v=0.1.0-audit1" defer></script>
+<script src="app.js?v=0.1.0-record-audio1" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -124,11 +124,12 @@
     <p id="meterStatus" class="muted">Micro coupé</p>
     <button id="resumeMeter" type="button" hidden>Activer le test micro</button>
   </section>
-  <details id="videoHelp" class="chat"><summary>Problème d’image ?</summary><button id="repairVideo" type="button">Relancer les images distantes</button><p id="videoReport" class="muted" aria-live="off">Aucun autre participant connecté.</p></details>
+  <details id="videoHelp" class="chat"><summary>Problème d’image ou de son ?</summary><button id="repairVideo" type="button">Relancer les images distantes</button> <button id="repairAudio" type="button">Relancer le son distant</button><p id="videoReport" class="muted" aria-live="off">Aucun autre participant connecté.</p></details>
   <section class="chat"><h2>Messages</h2><p class="muted">Les messages sont transmis aux participants connectés, sans historique serveur.</p><div id="messages" role="log" aria-live="polite"></div><form id="chatForm"><label for="message" class="sr">Message</label><input id="message" maxlength="1000" placeholder="Écrire un message…" autocomplete="off"><button type="submit" id="send" disabled>Envoyer</button></form></section>
 </section>
-<p id="recordDownload" role="status" hidden><a id="recordFile" download>Télécharger mon enregistrement</a></p>
+<p id="recordFeedback" class="notice" role="status" hidden></p>
+<p id="recordDownload" hidden><a id="recordFile" download>Télécharger mon enregistrement</a></p>
 <p id="error" role="alert" hidden></p>
 </main>
-<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.6 · espace organisateur</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
+<footer>Logiciel indépendant · WebRTC · Sans enregistrement automatique <span>0.1.0-alpha.6 · audio et enregistrement</span> <a href="https://github.com/jasmin-abernathy/dendrila-visio" target="_blank" rel="noopener noreferrer">Code source (AGPL)</a></footer>
 </body></html>

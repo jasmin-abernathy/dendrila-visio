@@ -15,4 +15,13 @@ if ($path!=='/') {
         return true;
     }
 }
+// Exercise the exact production CSP on the HTML document, including blob downloads.
+if ($path==='/' || $path==='/index.html') {
+    $htaccess=file_get_contents(dirname(__DIR__).'/public/.htaccess');
+    if (!preg_match('/Header always set Content-Security-Policy "([^"]+)"/', $htaccess, $match)) throw new RuntimeException('Production CSP missing');
+    header('Content-Security-Policy: '.$match[1]);
+    header('Content-Type: text/html; charset=utf-8');
+    readfile(dirname(__DIR__).'/public/index.html');
+    return true;
+}
 return false;
