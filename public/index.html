@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="Dendrila Visio, des réunions privées en petit comité.">
 <title>Dendrila Visio — Réunions privées</title>
-<link rel="stylesheet" href="style.css?v=0.1.0-record-history1">
-<script src="app.js?v=0.1.0-record-history1" defer></script>
+<link rel="stylesheet" href="style.css?v=0.1.0-controls2">
+<script src="app.js?v=0.1.0-controls2" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -104,21 +104,39 @@
     <p id="viewStatus" class="muted" role="status"></p>
   </details>
   <div id="tiles" class="tiles" data-peer-count="0" data-layout-mode="grid"><article id="localTile" class="tile localTile featured"><video id="localVideo" autoplay muted playsinline></video><span id="localHand" class="handBadge" role="img" hidden></span><button id="playLocal" type="button" class="previewPlay" aria-label="Afficher mon retour caméra" hidden>Afficher</button><div class="tileLabel"><span id="localName" class="tileName">Vous</span><span class="miniName" aria-hidden="true">Vous</span><span id="localState" class="tileState">Micro et caméra coupés</span></div></article></div>
-  <div class="toolbar" aria-label="Contrôles de réunion">
-    <button id="mic" aria-pressed="false" type="button">Micro désactivé</button>
-    <button id="cam" aria-pressed="false" type="button">Caméra désactivée</button>
-    <button id="hand" aria-pressed="false" type="button" disabled>Lever la main</button>
+  <!-- SVG: Lucide (https://lucide.dev), mic, mic-off, video, video-off, hand, circle-dot, slash.
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+  -->
+  <div class="toolbar" role="group" aria-label="Contrôles de réunion">
+    <button id="mic" class="toggle-icon" aria-label="Micro désactivé" title="Micro désactivé" aria-pressed="false" type="button"><svg class="control-icon icon-on" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M12 19v3" /> <path d="M19 10v2a7 7 0 0 1-14 0v-2" /> <rect x="9" y="2" width="6" height="13" rx="3" /> </svg><svg class="control-icon icon-off" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M12 19v3" /> <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" /> <path d="M16.95 16.95A7 7 0 0 1 5 12v-2" /> <path d="M18.89 13.23A7 7 0 0 0 19 12v-2" /> <path d="m2 2 20 20" /> <path d="M9 9v3a3 3 0 0 0 5.12 2.12" /> </svg><span class="sr control-label">Micro désactivé</span></button>
+    <button id="cam" class="toggle-icon" aria-label="Caméra désactivée" title="Caméra désactivée" aria-pressed="false" type="button"><svg class="control-icon icon-on" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" /> <rect x="2" y="6" width="14" height="12" rx="2" /> </svg><svg class="control-icon icon-off" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M10.66 6H14a2 2 0 0 1 2 2v2.5l5.248-3.062A.5.5 0 0 1 22 7.87v8.196" /> <path d="M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2" /> <path d="m2 2 20 20" /> </svg><span class="sr control-label">Caméra désactivée</span></button>
+    <button id="hand" class="toggle-icon" aria-label="Lever la main" title="Lever la main" aria-pressed="false" type="button" disabled><svg class="control-icon icon-on" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2" /> <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2" /> <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8" /> <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" /> </svg><svg class="control-icon icon-off" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2" /> <path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2" /> <path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8" /> <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" /> <g class="icon-slash" transform="rotate(90 12 12)"><path d="M22 2 2 22" /></g> </svg><span class="sr control-label">Lever la main</span></button>
+    <button id="record" class="toggle-icon" aria-label="Enregistrer" title="Enregistrer" type="button" aria-pressed="false" hidden><svg class="control-icon icon-on" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <circle cx="12" cy="12" r="1" /> <circle cx="12" cy="12" r="10" /> </svg><svg class="control-icon icon-off" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <circle cx="12" cy="12" r="1" /> <circle cx="12" cy="12" r="10" /> <g class="icon-slash" transform="rotate(90 12 12)"><path d="M22 2 2 22" /></g> </svg><span class="sr control-label">Enregistrer</span></button>
     <button id="screen" aria-pressed="false" type="button">Partager l’écran</button>
-    <button id="speakerResume" type="button" hidden>Activer la détection de parole</button>
-    <button id="record" type="button" aria-pressed="false" hidden>Enregistrer</button>
     <button id="leave" class="danger" type="button">Quitter</button>
   </div>
+  <section class="chat"><h2>Messages</h2><p class="muted">Les messages sont transmis aux participants connectés, sans historique serveur.</p><div id="messages" role="log" aria-live="polite"></div><form id="chatForm"><label for="message" class="sr">Message</label><input id="message" maxlength="1000" placeholder="Écrire un message…" autocomplete="off"><button type="submit" id="send" disabled>Envoyer</button></form></section>
   <p id="recordNotice" role="status" hidden></p>
   <div id="handQueue" class="handQueue" hidden><strong>File de parole</strong><ol id="handNames"></ol></div>
   <p id="handStatus" class="sr" role="status" aria-live="polite"></p>
   <p id="handError" class="mediaError" role="alert" hidden></p>
   <p id="screenHint" class="muted" hidden>Le partage d’écran n’est pas disponible dans ce navigateur. Utilisez un navigateur compatible sur ordinateur.</p>
   <p id="mediaError" class="mediaError" role="alert" hidden></p>
+    <button id="speakerResume" type="button" hidden>Activer la détection de parole</button>
   <section class="micCheck" aria-label="Niveau du micro">
     <label for="micLevel">Niveau du son capté</label>
     <meter id="micLevel" min="0" max="100" low="20" high="90" optimum="60" value="0">0</meter>
@@ -126,7 +144,6 @@
     <button id="resumeMeter" type="button" hidden>Activer le test micro</button>
   </section>
   <details id="videoHelp" class="chat"><summary>Problème d’image ou de son ?</summary><button id="repairVideo" type="button">Relancer les images distantes</button> <button id="repairAudio" type="button">Relancer le son distant</button><p id="videoReport" class="muted" aria-live="off">Aucun autre participant connecté.</p></details>
-  <section class="chat"><h2>Messages</h2><p class="muted">Les messages sont transmis aux participants connectés, sans historique serveur.</p><div id="messages" role="log" aria-live="polite"></div><form id="chatForm"><label for="message" class="sr">Message</label><input id="message" maxlength="1000" placeholder="Écrire un message…" autocomplete="off"><button type="submit" id="send" disabled>Envoyer</button></form></section>
 </section>
 <p id="recordFeedback" class="notice" role="status" hidden></p>
 <p id="recordDownload" hidden><a id="recordFile" download>Télécharger mon enregistrement</a> · <button id="archiveAfter" type="button">Mes enregistrements</button></p>

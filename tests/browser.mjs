@@ -70,6 +70,34 @@ try{
     assert((await button.boundingBox()).height>=44);
   }
   await buttonColors(host,'#mic',false);await buttonColors(host,'#cam',false);
+  // The four icon buttons have stable positions and state-dependent SVGs at every width.
+  for(const width of [320,375,390,430,768,1280]){
+    await host.setViewportSize({width,height:900});
+    const layout=await host.evaluate(()=>{
+      const button=id=>document.getElementById(id);
+      const rect=id=>button(id).getBoundingClientRect();
+      const bounds=['mic','cam','hand'].map(rect);
+      const toolbar=document.querySelector('.toolbar');
+      const record=button('record');
+      return {first:bounds.every(b=>b.y===bounds[0].y&&b.width>=44&&b.height>=44),
+        order:bounds[0].x<bounds[1].x&&bounds[1].x<bounds[2].x,
+        second:rect('screen').y===rect('leave').y&&rect('screen').y>bounds[0].y,
+        chat:toolbar.nextElementSibling.querySelector('#chatForm')!==null,
+        slots:getComputedStyle(toolbar).gridTemplateColumns.split(' ').length,
+        recordSlot:getComputedStyle(record).gridColumnStart,
+        icons:['mic','cam','hand','record'].every(id=>button(id).querySelectorAll('svg').length===2&&!!button(id).getAttribute('aria-label'))};
+    });
+    assert(layout.first&&layout.order&&layout.second&&layout.chat&&layout.slots===4&&layout.recordSlot==='4'&&layout.icons,JSON.stringify({width,layout}));
+  }
+  async function iconState(page,id,active){
+    const button=page.locator('#'+id);
+    assert.equal(await button.getAttribute('aria-pressed'),String(active));
+    assert.equal(await button.locator('.icon-on').isVisible(),active);
+    assert.equal(await button.locator('.icon-off').isVisible(),!active);
+    assert(await button.getAttribute('aria-label'));
+  }
+  for(const id of ['mic','cam','hand'])await iconState(host,id,false);
+
   await dimensions(host,'media-off');
   const invite=host.url();assert.match(invite,/#join=[a-f0-9]{64}$/);
   // Simulate a browser rejecting the initial local video playback attempt.
@@ -108,6 +136,7 @@ try{
   assert.equal(await host.locator('#localVideo').evaluate(v=>getComputedStyle(v).transform),'matrix(-1, 0, 0, 1, 0, 0)');
   assert.equal(await host.locator('#localTile').evaluate(v=>getComputedStyle(v).position),'relative');
   await buttonColors(host,'#mic',true);await buttonColors(host,'#cam',true);
+  await iconState(host,'mic',true);await iconState(host,'cam',true);
   await dimensions(host,'solo');
   // Join/leave must change layout, not restart the local camera track.
   await host.evaluate(()=>{window.originalLocalTrack=document.getElementById('localVideo').srcObject.getVideoTracks()[0];});
@@ -282,7 +311,7 @@ try{
   await guest.locator('#hand').click();
   await expectHand(guest.locator('#localHand'),'');
   await expectHand(remoteBadge(host,'Invité'),'');
-  assert.equal(await guest.locator('#hand').getAttribute('aria-pressed'),'true');
+  await iconState(guest,'hand',true);
   await host.locator('#hand').click();
   await expectHand(host.locator('#localHand'),'');
   await expectHand(remoteBadge(guest,'Organisateur'),'');
@@ -418,7 +447,7 @@ try{
     }
     await guest.locator('#viewSettings summary').click();
     await guest.locator('#videoMode').selectOption('slides');
-    assert.equal(await guest.locator('#cam').innerText(),'Caméra en aperçu');
+    assert.equal(await guest.locator('#cam').getAttribute('aria-label'),'Caméra en aperçu');
     await guest.locator('#viewMode').selectOption('screen');
     await guest.locator('.peerTile.featured').waitFor();
     await waitSharedPixels(true);
@@ -479,8 +508,9 @@ try{
   for(const page of [host,guest]){
     await page.locator('#cam').click();await page.locator('#mic').click();
     await page.waitForFunction(()=>document.getElementById('localVideo').videoWidth>0);
-    await visible(page,'#record');await page.locator('#record').click();
+    await visible(page,'#record');await iconState(page,'record',false);await page.locator('#record').click();
     await page.waitForFunction(()=>document.getElementById('record').getAttribute('aria-pressed')==='true');
+    await iconState(page,'record',true);
   }
   await host.waitForTimeout(2200);
   const automaticDownloads=[host,guest].map(page=>page.waitForEvent('download',{timeout:30000}));
