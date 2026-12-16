@@ -760,6 +760,10 @@ function handBadge(badge,rank,numbered){
     badge.setAttribute('aria-label',label);badge.title=label;
   }else{badge.removeAttribute('aria-label');badge.removeAttribute('title');}
 }
+function setControlLabel(button,label){
+  button.querySelector(".control-label").textContent=label;
+  button.setAttribute("aria-label",label);button.title=label;
+}
 function renderHands(){
   const numbered=peers.size>=2;
   const rank=id=>handQueue.indexOf(id)+1;
@@ -769,7 +773,7 @@ function renderHands(){
   const button=$('hand');
   button.disabled=!current||handPending;
   button.setAttribute('aria-pressed',String(localRank>0));
-  button.textContent=localRank?'Baisser la main':'Lever la main';
+  setControlLabel(button,localRank?'Baisser la main':'Lever la main');
   const entries=handQueue.map((id,i)=>({name:id===current?.peer?'Vous':peers.get(id)?.info.name,rank:i+1})).filter(item=>item.name);
   const announcement=entries.length?'File de parole : '+entries.map(item=>item.rank+'. '+item.name).join(', ')+'.'+(localRank?' Votre position : '+localRank+'.':''):'';
   if($('handStatus').textContent!==announcement){
@@ -1243,11 +1247,11 @@ function syncLocal(){
     if(next)playPreview();else updatePreviewControl();
   }
   if(!audio)stopMicMeter();
-  $('mic').setAttribute('aria-pressed',String(!!audio));$('mic').textContent=audio?'Micro activé':'Micro désactivé';
+  $('mic').setAttribute('aria-pressed',String(!!audio));setControlLabel($('mic'),audio?'Micro activé':'Micro désactivé');
   const cameraButton=$('cam'), previewOnly=Boolean(camera&&videoMode!=='all');
   cameraButton.setAttribute('aria-pressed',String(!!camera));
   cameraButton.classList.toggle('previewOnly',previewOnly);
-  cameraButton.textContent=previewOnly?'Caméra en aperçu':camera?'Caméra activée':'Caméra désactivée';
+  setControlLabel(cameraButton,previewOnly?'Caméra en aperçu':camera?'Caméra activée':'Caméra désactivée');
   $('screen').setAttribute('aria-pressed',String(!!screen));$('screen').textContent=screen?'Arrêter le partage':'Partager l’écran';
   $('localState').textContent=[audio?'Micro activé':'Micro coupé',screen?(videoMode==='audio'?'Partage en pause':'Écran partagé'):camera?(videoMode==='all'?'Caméra activée':'Caméra en aperçu'):'Caméra coupée'].join(' · ');
   for(const p of peers.values())p.queue=p.queue.then(()=>attachTracks(p)).catch(()=>{p.tile.state.textContent='Média indisponible.';});
@@ -1439,7 +1443,7 @@ function updateRecording(data){
 function stopRecording(notify=true){
   const r=capture;if(!r)return;
   capture=null;clearInterval(r.timer);recordFinalizing=true;$('record').disabled=true;recordFeedback('Finalisation de l’enregistrement…');
-  $('record').textContent='Enregistrer';$('record').setAttribute('aria-pressed','false');
+  setControlLabel($('record'),'Enregistrer');$('record').setAttribute('aria-pressed','false');
   if(r.recorder.state!=='inactive')r.recorder.stop();
   if(notify&&current===r.session)void api('record',{active:false},r.session.token).catch(()=>{});
 }
@@ -1494,7 +1498,7 @@ function startLocalCapture(session,ctx){
   };
   recorder.onerror=()=>{mediaError('L’enregistrement a été interrompu.');if(capture===r)stopRecording();};
   draw();recorder.start(1000);r.timer=setInterval(draw,1000/15);capture=r;
-  $('record').textContent='Arrêter l’enregistrement';$('record').setAttribute('aria-pressed','true');
+  setControlLabel($('record'),'Arrêter l’enregistrement');$('record').setAttribute('aria-pressed','true');
   $('recordNotice').hidden=false;$('recordNotice').textContent='● Votre enregistrement local est en cours.';
 }
 $('record').onclick=async()=>{
