@@ -76,18 +76,20 @@ try{
     const layout=await host.evaluate(()=>{
       const button=id=>document.getElementById(id);
       const rect=id=>button(id).getBoundingClientRect();
-      const bounds=['mic','cam','hand'].map(rect);
+      const bounds=['mic','cam','hand',...(button('record').hidden?[]:['record'])].map(rect);
       const toolbar=document.querySelector('.toolbar');
       const record=button('record');
-      return {first:bounds.every(b=>b.y===bounds[0].y&&b.width>=44&&b.height>=44),
+      return {first:bounds.every(b=>b.y===bounds[0].y&&b.width>=44&&b.height>=44&&Math.abs(b.width-b.height)<1),
         order:bounds[0].x<bounds[1].x&&bounds[1].x<bounds[2].x,
         second:rect('screen').y===rect('leave').y&&rect('screen').y>bounds[0].y,
         chat:toolbar.nextElementSibling.querySelector('#chatForm')!==null,
         slots:getComputedStyle(toolbar).gridTemplateColumns.split(' ').length,
         recordSlot:getComputedStyle(record).gridColumnStart,
+        recordDot:record.querySelector('.icon-off circle').getAttribute('r')==='2.5',
+        recordStroke:Number(getComputedStyle(record.querySelector('.icon-off')).strokeWidth.replace('px',''))>=2.8,
         icons:['mic','cam','hand','record'].every(id=>button(id).querySelectorAll('svg').length===2&&!!button(id).getAttribute('aria-label'))};
     });
-    assert(layout.first&&layout.order&&layout.second&&layout.chat&&layout.slots===4&&layout.recordSlot==='4'&&layout.icons,JSON.stringify({width,layout}));
+    assert(layout.first&&layout.order&&layout.second&&layout.chat&&layout.slots===4&&layout.recordSlot==='4'&&layout.icons&&layout.recordDot&&layout.recordStroke,JSON.stringify({width,layout}));
   }
   async function iconState(page,id,active){
     const button=page.locator('#'+id);
