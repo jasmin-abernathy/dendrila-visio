@@ -97,6 +97,10 @@ try{
     assert.equal(await button.locator('.icon-on').isVisible(),active);
     assert.equal(await button.locator('.icon-off').isVisible(),!active);
     assert(await button.getAttribute('aria-label'));
+    if(id==='hand'||id==='record'){
+      assert.equal(await button.locator('.icon-slash').count(),0);
+      assert.equal(await button.locator(active?'.icon-on':'.icon-off').evaluate(svg=>Number(getComputedStyle(svg).opacity)),active?1:0.55);
+    }
   }
   for(const id of ['mic','cam','hand'])await iconState(host,id,false);
 
