@@ -49,6 +49,9 @@ try{
   }
   const lobbyResponse=await host.goto(origin,{waitUntil:'domcontentloaded'});
   assert.match(lobbyResponse.headers()['content-security-policy'],/connect-src 'self' blob:/);
+  const favicon=await host.locator('link[rel="icon"]').getAttribute('href');
+  assert.match(favicon,/^data:image\/svg\+xml,/);
+  assert(await host.evaluate(async href=>{const img=new Image();img.src=href;await img.decode();return img.naturalWidth===24&&img.naturalHeight===24;},favicon),'SVG favicon must decode under the live content security policy');
   await dimensions(host,'lobby');
   await host.locator('#deviceTest summary').click();
   await host.locator('#testCam').click();
