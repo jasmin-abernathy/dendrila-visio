@@ -9,8 +9,8 @@
 <title>Dendrila Visio — Réunions privées</title>
 <!-- Favicon : Lucide video (ISC), adapté aux couleurs Dendrila ; licence SVG ci-dessous. -->
 <link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23235542%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%2224%22%20height%3D%2224%22%20rx%3D%225%22%20fill%3D%22%23e1f2e9%22%20stroke%3D%22none%22%2F%3E%3Cpath%20d%3D%22m16%2013%205.223%203.482a.5.5%200%200%200%20.777-.416V7.87a.5.5%200%200%200-.752-.432L16%2010.5%22%20%2F%3E%3Crect%20x%3D%222%22%20y%3D%226%22%20width%3D%2214%22%20height%3D%2212%22%20rx%3D%222%22%20%2F%3E%3C%2Fsvg%3E">
-<link rel="stylesheet" href="style.css?v=0.1.0-controls4">
-<script src="app.js?v=0.1.0-controls2" defer></script>
+<link rel="stylesheet" href="style.css?v=0.1.0-interview1">
+<script src="app.js?v=0.1.0-interview1" defer></script>
 </head>
 <body>
 <header><a class="brand" href="./">Dendrila <span>Visio</span></a><span class="tag">Version alpha</span></header>
@@ -132,6 +132,28 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
     <button id="leave" class="danger" type="button">Quitter</button>
   </div>
   <section class="chat"><h2>Messages</h2><p class="muted">Les messages sont transmis aux participants connectés, sans historique serveur.</p><div id="messages" role="log" aria-live="polite"></div><form id="chatForm"><label for="message" class="sr">Message</label><input id="message" maxlength="1000" placeholder="Écrire un message…" autocomplete="off"><button type="submit" id="send" disabled>Envoyer</button></form></section>
+  <details id="interviewSettings" class="chat interviewSettings" hidden>
+    <summary>Mode interview — enregistrement avec avatar</summary>
+    <label class="interviewCheck"><input id="interviewMode" type="checkbox"> Remplacer mon image dans le fichier enregistré uniquement</label>
+    <fieldset id="interviewFields" disabled>
+      <legend>Habillage de l’enregistrement</legend>
+      <p class="muted">Votre caméra reste visible pour l’invité. Le fichier ne contient que son image, votre avatar et les deux voix. À utiliser à deux, avec l’accord de l’invité.</p>
+      <label for="interviewName">Nom affiché de l’intervieweur</label>
+      <input id="interviewName" maxlength="60" autocomplete="off">
+      <label for="interviewGuest">Nom affiché de l’invité</label>
+      <input id="interviewGuest" maxlength="60" placeholder="Nom de l’invité" autocomplete="off">
+      <label for="interviewBrand">Titre du média ou de l’émission</label>
+      <input id="interviewBrand" maxlength="80" autocomplete="off">
+      <label for="interviewAvatarFile">Avatar fixe (PNG, JPEG ou WebP, max. 10 Mio)</label>
+      <input id="interviewAvatarFile" type="file" accept="image/png,image/jpeg,image/webp">
+      <img id="interviewAvatar" hidden alt="Aperçu de l’avatar qui sera enregistré">
+      <p id="interviewAvatarStatus" class="muted" role="status">Choisissez votre avatar avant de démarrer.</p>
+      <label for="interviewQuality">Qualité cible</label>
+      <select id="interviewQuality"><option value="720">720p · conseillé pour une heure</option><option value="1080">1080p · conseillé pour 45 min max.</option></select>
+      <p class="muted">Limite de 500 Mio par fichier. Gardez cette page au premier plan sur ordinateur ; l’enregistrement longue durée doit être testé avant l’entretien. Vérifiez le fichier avant toute diffusion.</p>
+    </fieldset>
+    <div id="interviewPreview" hidden><p><strong>Aperçu du fichier (et non de la visio)</strong></p><div id="interviewCanvas"></div></div>
+  </details>
   <p id="recordNotice" role="status" hidden></p>
   <div id="handQueue" class="handQueue" hidden><strong>File de parole</strong><ol id="handNames"></ol></div>
   <p id="handStatus" class="sr" role="status" aria-live="polite"></p>

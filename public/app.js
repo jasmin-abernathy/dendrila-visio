@@ -1275,6 +1275,7 @@ async function media(kind,button){
 $('mic').onclick=()=>{resumeRemoteMedia();void media('audio',$('mic'));};$('cam').onclick=()=>{resumeRemoteMedia();void media('video',$('cam'));};
 $('screen').onclick=async()=>{
   if(!current)return;const session=current;mediaError('');
+  if(capture?.interview){mediaError('Le partage d’écran est indisponible pendant l’interview. Arrêtez l’enregistrement avant de partager.');return;}
   if(!screen&&videoMode==='audio'){mediaError('Sélectionnez « Audio et partage d’écran » pour partager votre écran.');return;}
   $('screen').disabled=true;
   try{
@@ -1328,7 +1329,7 @@ function startSessionWatchdog(){
   },1000);
 }
 function reset(clearHash){
-  stopRecording(false);$('recordNotice').hidden=true;
+  stopRecording(false);$('recordNotice').hidden=true;$('interviewMode').checked=false;updateInterviewFields();
   stopped=true;lockEpoch++;lockPending=false;$('lock').disabled=false;$('inviteStatus').textContent='';
   viewMode='auto';videoMode='all';$('videoMode').value='all';refreshPinOptions();$('viewSettings').open=false;
   clearTimeout(timer);clearInterval(sessionWatchdog);sessionWatchdog=0;stopSpeakerTracking();stopVideoHealth();for(const id of peers.keys())removePeer(id);
@@ -1352,6 +1353,78 @@ $('leave').onclick=()=>void leave();
 // Local recording: the signalling server only receives the recording status.
 let capture=null,recordPending=false,recordFinalizing=false,lastArchiveId=null;
 let archiveDbPromise=null,archiveEpoch=0;
+let interviewAvatarRevision=0;
+const interviewAvatar=$('interviewAvatar');
+function updateInterviewFields(){
+  $('interviewFields').disabled=!$('interviewMode').checked||Boolean(capture)||recordPending||recordFinalizing;
+  $('interviewMode').disabled=Boolean(capture)||recordPending||recordFinalizing;
+}
+$('interviewMode').addEventListener('change',updateInterviewFields);
+$('interviewAvatarFile').addEventListener('change',async()=>{
+  const revision=++interviewAvatarRevision;
+  const file=$('interviewAvatarFile').files?.[0];
+  if(!file)return;
+  // No network access and no raw camera as a fallback, even when decoding fails.
+  interviewAvatar.removeAttribute('src');interviewAvatar.hidden=true;
+  $('interviewAvatarStatus').textContent='Chargement local…';
+  try{
+    if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>10*1024*1024)throw Error('Choisissez une image PNG, JPEG ou WebP de moins de 10 Mio.');
+    const data=await new Promise((ok,fail)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result);reader.onerror=()=>fail(Error('Lecture impossible.'));reader.readAsDataURL(file);});
+    if(revision!==interviewAvatarRevision)return;
+    const image=new Image();image.src=data;await image.decode();
+    if(revision!==interviewAvatarRevision)return;
+    if(!image.naturalWidth||!image.naturalHeight)throw Error('Image non valide.');
+    // Freeze the first decoded frame locally (animated WebP/PNG must not animate).
+    const still=document.createElement('canvas'),scale=Math.min(1,640/Math.max(image.naturalWidth,image.naturalHeight));
+    still.width=Math.max(1,Math.round(image.naturalWidth*scale));still.height=Math.max(1,Math.round(image.naturalHeight*scale));
+    still.getContext('2d').drawImage(image,0,0,still.width,still.height);
+    interviewAvatar.src=still.toDataURL('image/png');await interviewAvatar.decode();
+    if(revision!==interviewAvatarRevision)return;
+    interviewAvatar.hidden=false;$('interviewAvatarStatus').textContent='Avatar fixe prêt ; aucune image envoyée au serveur.';
+  }catch(e){if(revision===interviewAvatarRevision)$('interviewAvatarStatus').textContent=e.message||'Image illisible.';}
+});
+function interviewOptions(session){
+  if(!$('interviewMode').checked||!session.host)return null;
+  if(peers.size!==1)throw Error('Le mode interview nécessite exactement un invité connecté.');
+  if(interviewAvatar.hidden||!interviewAvatar.complete||!interviewAvatar.naturalWidth)throw Error('Sélectionnez un avatar valide avant de lancer le mode interview.');
+  const peer=[...peers.values()][0];
+  if(peer.closed||peer.remoteMedia?.source!=='camera'||peer.tile.video.readyState<2||!peer.tile.video.videoWidth)throw Error('Attendez que la caméra de l’invité soit visible, sans partage d’écran.');
+  if(!audio||audio.readyState!=='live'||!audio.enabled||!peer.stream.getAudioTracks().some(t=>t.readyState==='live'&&!t.muted&&t.enabled))throw Error('Vérifiez que les deux microphones sont actifs avant de démarrer.');
+  const name=$('interviewName').value.trim(),guest=$('interviewGuest').value.trim()||peer.info.name,brand=$('interviewBrand').value.trim();
+  if(!name||!guest)throw Error('Renseignez les deux noms d’affichage.');
+  if(screen)throw Error('Arrêtez votre partage d’écran avant l’interview.');
+  const still=document.createElement('canvas');still.width=interviewAvatar.naturalWidth;still.height=interviewAvatar.naturalHeight;
+  still.getContext('2d').drawImage(interviewAvatar,0,0);
+  return Object.freeze({avatar:still,peer,name,guest,brand,quality:$('interviewQuality').value==='1080'?1080:720});
+}
+function containImage(c,image,iw,ih,x,y,w,h){
+  const scale=Math.min(w/iw,h/ih),vw=iw*scale,vh=ih*scale;
+  c.drawImage(image,x+(w-vw)/2,y+(h-vh)/2,vw,vh);
+}
+function drawInterviewFrame(c,canvas,options){
+  // Separate, fixed compositor: never reference the local video, screen or DOM capture.
+  const scale=canvas.height/720;
+  c.save();c.scale(scale,scale);
+  const W=1280,H=720;
+  c.fillStyle='#15171b';c.fillRect(0,0,W,H);
+  c.fillStyle='#b62237';c.fillRect(0,0,W,7);
+  c.fillStyle='#ffffff';c.font='bold 27px sans-serif';c.fillText(options.brand||'Entretien',30,46,1220);
+  const Y=68,h=576,x=30,w=310,gap=18,gx=x+w+gap,gw=W-gx-30;
+  c.fillStyle='#252930';c.fillRect(x,Y,w,h);c.fillRect(gx,Y,gw,h);
+  containImage(c,options.avatar,options.avatar.width,options.avatar.height,x+10,Y+10,w-20,h-66);
+  const peer=options.peer,v=peer.tile.video;
+  // Camera only. If the guest switches source or video becomes unavailable, show a blank card.
+  if(!peer.closed&&peer.remoteMedia?.source==='camera'&&v.readyState>=2&&v.videoWidth&&v.srcObject?.getVideoTracks().some(t=>t.readyState==='live'&&!t.muted&&t.enabled)){
+    containImage(c,v,v.videoWidth,v.videoHeight,gx+8,Y+8,gw-16,h-64);
+  }else{
+    c.fillStyle='#c9ccd0';c.font='22px sans-serif';c.textAlign='center';c.fillText('Image de l’invité indisponible',gx+gw/2,Y+h/2,gw-16);c.textAlign='left';
+  }
+  c.fillStyle='#111318';c.fillRect(x,Y+h-48,w,48);c.fillRect(gx,Y+h-48,gw,48);
+  c.fillStyle='#fff';c.font='bold 23px sans-serif';c.fillText(options.name,x+12,Y+h-17,w-24);c.fillText(options.guest,gx+12,Y+h-17,gw-24);
+  c.fillStyle='#b62237';c.fillRect(0,H-9,W,9);
+  c.restore();
+}
+
 const archiveUrls=new Map();
 function archiveDb(){
   if(!archiveDbPromise){
@@ -1401,7 +1474,7 @@ async function showArchive(){
       let url=archiveUrls.get(entry.id);
       if(!url){url=URL.createObjectURL(entry.blob);archiveUrls.set(entry.id,url);}
       const card=document.createElement('article');card.className='archiveItem';
-      const title=document.createElement('strong');title.textContent='Réunion du '+archiveDate(entry.created);
+      const title=document.createElement('strong');title.textContent=(entry.interview?'Interview avec avatar du ':'Réunion du ')+archiveDate(entry.created);
       const details=document.createElement('p');details.className='muted';details.textContent=archiveSize(entry.blob.size)+' · '+(entry.blob.type.includes('mp4')?'MP4':'WebM');
       const actions=document.createElement('div');actions.className='archiveActions';
       const link=document.createElement('a');link.href=url;link.download=entry.filename;link.textContent='Télécharger';
@@ -1436,32 +1509,41 @@ function updateRecording(data){
   if(!current)return;
   current.recording=data.recording===true;
   $('record').hidden=!current.recording||!recordingSupported();
+  $('interviewSettings').hidden=$('record').hidden||!current.host;
+  updateInterviewFields();
   const names=Array.isArray(data.recorders)?data.recorders:[];
   $('recordNotice').hidden=!names.length&&!capture;
-  $('recordNotice').textContent=names.length?'● Enregistrement local en cours : '+names.join(', '):capture?'● Votre enregistrement local est en cours.':'';
+  $('recordNotice').textContent=capture?.interview?'● Interview en cours — avatar uniquement dans le fichier.':names.length?'● Enregistrement local en cours : '+names.join(', '):capture?'● Votre enregistrement local est en cours.':'';
 }
 function stopRecording(notify=true){
   const r=capture;if(!r)return;
-  capture=null;clearInterval(r.timer);recordFinalizing=true;$('record').disabled=true;recordFeedback('Finalisation de l’enregistrement…');
+  capture=null;clearInterval(r.timer);recordFinalizing=true;updateInterviewFields();$('record').disabled=true;recordFeedback('Finalisation de l’enregistrement…');
   setControlLabel($('record'),'Enregistrer');$('record').setAttribute('aria-pressed','false');
   if(r.recorder.state!=='inactive')r.recorder.stop();
   if(notify&&current===r.session)void api('record',{active:false},r.session.token).catch(()=>{});
 }
-function startLocalCapture(session,ctx){
-  const canvas=document.createElement('canvas');canvas.width=1280;canvas.height=720;
+function startLocalCapture(session,ctx,interview=null){
+  const canvas=document.createElement('canvas');canvas.width=interview?.quality===1080?1920:1280;canvas.height=interview?.quality===1080?1080:720;
   const c=canvas.getContext('2d'),dest=ctx.createMediaStreamDestination(),nodes=new Map();
   const stream=canvas.captureStream(15);
   for(const track of dest.stream.getAudioTracks())stream.addTrack(track);
   const preferred=['video/webm;codecs=vp8,opus','video/webm','video/mp4'].find(t=>MediaRecorder.isTypeSupported(t));
   let recorder;
-  try{recorder=new MediaRecorder(stream,{...(preferred?{mimeType:preferred}:{}),videoBitsPerSecond:1800000,audioBitsPerSecond:96000});}
+  try{recorder=new MediaRecorder(stream,{...(preferred?{mimeType:preferred}:{}),videoBitsPerSecond:interview?(interview.quality===1080?1200000:900000):1800000,audioBitsPerSecond:96000});}
   catch(e){stream.getTracks().forEach(t=>t.stop());throw e;}
-  const r={session,recorder,ctx,nodes,stream,chunks:[],bytes:0,timer:0};
+  const r={session,recorder,ctx,nodes,stream,chunks:[],bytes:0,timer:0,interview,warned:false,interrupted:''};
+  const mix=interview?ctx.createDynamicsCompressor():dest;
+  if(interview){mix.threshold.value=-12;mix.ratio.value=3;mix.connect(dest);}
   function draw(){
-    const items=[{name:session.name,video:localVideo,tracks:audio?[audio]:[]},...[...peers.values()].map(p=>({name:p.info.name,video:p.tile.video,tracks:p.stream.getAudioTracks()}))];
+    if(interview&&(peers.size!==1||peers.get(interview.peer.id)!==interview.peer||interview.peer.closed||interview.peer.remoteMedia?.source==='screen')){
+      if(capture===r){r.interrupted='Le salon ou la source vidéo de l’invité a changé. Interview arrêtée pour protéger l’enregistrement.';stopRecording();}
+      return;
+    }
+    const items=interview?[{tracks:audio?[audio]:[]},{tracks:interview.peer.stream.getAudioTracks()}]:[{name:session.name,video:localVideo,tracks:audio?[audio]:[]},...[...peers.values()].map(p=>({name:p.info.name,video:p.tile.video,tracks:p.stream.getAudioTracks()}))];
     const tracks=new Set(items.flatMap(i=>i.tracks).filter(t=>t.readyState==='live'));
     for(const [t,n] of nodes)if(!tracks.has(t)){n.disconnect();nodes.delete(t);}
-    for(const t of tracks)if(!nodes.has(t)){try{const n=ctx.createMediaStreamSource(new MediaStream([t]));n.connect(dest);nodes.set(t,n);}catch{}}
+    for(const t of tracks)if(!nodes.has(t)){try{const n=ctx.createMediaStreamSource(new MediaStream([t]));n.connect(mix);nodes.set(t,n);}catch{}}
+    if(interview){drawInterviewFrame(c,canvas,interview);return;}
     const cols=Math.ceil(Math.sqrt(items.length)),rows=Math.ceil(items.length/cols),w=canvas.width/cols,h=canvas.height/rows;
     c.fillStyle='#18212b';c.fillRect(0,0,canvas.width,canvas.height);
     items.forEach((item,i)=>{
@@ -1476,43 +1558,52 @@ function startLocalCapture(session,ctx){
   }
   recorder.ondataavailable=e=>{
     if(e.data.size){r.chunks.push(e.data);r.bytes+=e.data.size;}
-    if(r.bytes>=500*1024*1024&&capture===r){stopRecording();mediaError('Limite de 500 Mio atteinte : votre fichier est prêt à être téléchargé.');}
+    if(interview&&r.bytes>=420*1024*1024&&!r.warned&&capture===r){r.warned=true;recordFeedback('420 Mio : limite de 500 Mio bientôt atteinte. Préparez-vous à arrêter et enregistrer une deuxième partie.');}
+    if(r.bytes>=500*1024*1024&&capture===r){r.interrupted='Limite de 500 Mio atteinte : enregistrement arrêté.';stopRecording();}
   };
   recorder.onstop=async()=>{
-    clearInterval(r.timer);for(const n of nodes.values())n.disconnect();stream.getTracks().forEach(t=>t.stop());void ctx.close().catch(()=>{});
-    if(!r.bytes){recordFinalizing=false;$('record').disabled=false;recordFeedback('L’enregistrement ne contient aucune donnée. Aucun nouveau fichier n’a été créé.');return;}
+    if(capture===r){capture=null;recordFinalizing=true;setControlLabel($('record'),'Enregistrer');$('record').setAttribute('aria-pressed','false');if(current===session)void api('record',{active:false},session.token).catch(()=>{});}
+    clearInterval(r.timer);if(interview){$('interviewCanvas').replaceChildren();$('interviewPreview').hidden=true;mix.disconnect();}for(const n of nodes.values())n.disconnect();stream.getTracks().forEach(t=>t.stop());void ctx.close().catch(()=>{});
+    if(!r.bytes){recordFinalizing=false;$('record').disabled=false;updateInterviewFields();recordFeedback('L’enregistrement ne contient aucune donnée. Aucun nouveau fichier n’a été créé.');return;}
     const type=recorder.mimeType||r.chunks[0].type||'video/webm',blob=new Blob(r.chunks,{type});
     const link=$('recordFile');if(link.href.startsWith('blob:'))URL.revokeObjectURL(link.href);
-    link.href=URL.createObjectURL(blob);link.download='dendrila-visio-'+new Date().toISOString().replace(/[:.]/g,'-')+(type.includes('mp4')?'.mp4':'.webm');
+    link.href=URL.createObjectURL(blob);link.download=(interview?'interview-avatar-':'dendrila-visio-')+new Date().toISOString().replace(/[:.]/g,'-')+(type.includes('mp4')?'.mp4':'.webm');
     $('recordDownload').hidden=false;lastArchiveId=null;
     const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join(''),created=Date.now();
     try{
-      await archiveAction('readwrite',store=>store.add({id,created,filename:link.download,blob}));
+      await archiveAction('readwrite',store=>store.add({id,created,filename:link.download,blob,interview:Boolean(interview)}));
       lastArchiveId=id;recordFeedback('Enregistrement conservé sur cet appareil ('+archiveSize(blob.size)+'). Retrouvez-le dans Mes enregistrements.');
       if($('archivePanel').open)void showArchive();
     }catch(e){
       recordFeedback('Enregistrement prêt ('+archiveSize(blob.size)+'), mais impossible de le conserver dans l’historique local. Téléchargez-le avant de fermer cette page.');
     }finally{
-      recordFinalizing=false;$('record').disabled=false;link.click();
+      recordFinalizing=false;$('record').disabled=false;updateInterviewFields();if(r.interrupted)recordFeedback(r.interrupted+' '+$('recordFeedback').textContent);link.click();
     }
   };
-  recorder.onerror=()=>{mediaError('L’enregistrement a été interrompu.');if(capture===r)stopRecording();};
-  draw();recorder.start(1000);r.timer=setInterval(draw,1000/15);capture=r;
+  recorder.onerror=()=>{r.interrupted='L’enregistrement a été interrompu.';if(capture===r)stopRecording();};
+  try{draw();recorder.start(1000);}catch(e){for(const n of nodes.values())n.disconnect();if(interview)mix.disconnect();stream.getTracks().forEach(t=>t.stop());throw e;}
+  r.timer=setInterval(draw,1000/15);capture=r;updateInterviewFields();
+  if(interview){$('interviewCanvas').replaceChildren(canvas);$('interviewPreview').hidden=false;$('interviewSettings').open=true;}
   setControlLabel($('record'),'Arrêter l’enregistrement');$('record').setAttribute('aria-pressed','true');
-  $('recordNotice').hidden=false;$('recordNotice').textContent='● Votre enregistrement local est en cours.';
+  $('recordNotice').hidden=false;$('recordNotice').textContent=interview?'● Interview en cours — avatar uniquement dans le fichier.':'● Votre enregistrement local est en cours.';
 }
 $('record').onclick=async()=>{
   if(recordPending||recordFinalizing||!current?.recording)return;
   if(capture){stopRecording();return;}
-  if(!confirm('Enregistrer les flux reçus et votre micro et les conserver sur cet appareil ? Informez les participants et assurez-vous de leur accord. Le fichier ne sera pas envoyé au serveur.'))return;
+  let interview;
+  try{interview=interviewOptions(current);}catch(e){mediaError(e.message);recordFeedback(e.message);$('interviewSettings').open=true;return;}
+  if(!confirm(interview?'Enregistrer l’interview avec avatar fixe, caméra de l’invité et les deux voix ? Votre caméra reste visible EN DIRECT pour l’invité. Confirmez son accord pour l’enregistrement et la diffusion. Le fichier reste sur cet appareil.':'Enregistrer les flux reçus et votre micro et les conserver sur cet appareil ? Informez les participants et assurez-vous de leur accord. Le fichier ne sera pas envoyé au serveur.'))return;
   if(navigator.storage?.persist)void navigator.storage.persist().catch(()=>{});
   if(!$('recordDownload').hidden&&!lastArchiveId&&!confirm('Le prochain fichier remplacera le lien de téléchargement précédent. Avez-vous sauvegardé ce fichier ?'))return;
-  const session=current;recordPending=true;$('record').disabled=true;let ctx;
+  const session=current;recordPending=true;$('record').disabled=true;updateInterviewFields();let ctx;
   try{
     ctx=new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
     await api('record',{active:true},session.token);
     if(current!==session)throw Error('Réunion terminée.');
-    startLocalCapture(session,ctx);recordFeedback('');
+    if(interview&&(peers.size!==1||peers.get(interview.peer.id)!==interview.peer))throw Error('L’invité n’est plus disponible.');
+    if(ctx.state!=='running')throw Error('Le mixage audio n’a pas pu démarrer.');
+    startLocalCapture(session,ctx,interview);recordFeedback('');
   }catch(e){if(ctx)void ctx.close().catch(()=>{});if(current===session){void api('record',{active:false},session.token).catch(()=>{});mediaError(e.message||'Enregistrement indisponible.');}}
-  finally{recordPending=false;$('record').disabled=false;}
+  finally{recordPending=false;$('record').disabled=false;updateInterviewFields();}
 };
+
